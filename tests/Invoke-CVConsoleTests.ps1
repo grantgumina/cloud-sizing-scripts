@@ -349,6 +349,16 @@ try {
         Assert-True 'Cloud Shell duplicate warning: remove-and-restart advice' `
             ($csDupe.Warning[0] -match 'restart Cloud Shell' -and $csDupe.Warning[0] -notmatch 'Uninstall-Module')
         $env:PSModulePath = $fakeRoot
+
+        # Cloud Shell lacks a few Az modules (Az.PostgreSql / Az.VMware). The generic missing-module advice says
+        # `Update-Module Az.Accounts`, which in Cloud Shell is what CAUSES the version conflict.
+        $log = New-TmpLog
+        Initialize-CVConsole -Cloud Azure -LogPath $log -NonInteractive | Out-Null
+        $csMiss = (Assert-CVPreflight -FatalModules @('Az.Accounts','Az.Network','Az.NotInstalledFake') -ExitOnFatal:$false 6>&1 | Out-String)
+        Assert-True 'Cloud Shell missing Az: installs only the missing module' ($csMiss -match 'Install-Module Az\.NotInstalledFake -Scope CurrentUser')
+        Assert-True 'Cloud Shell missing Az: removes a pulled-in Az.Accounts' ($csMiss -match 'Modules/Az\.Accounts')
+        Assert-True 'Cloud Shell missing Az: never says to run Update-Module' ($csMiss -notmatch '(?m)^\s+Update-Module')
+        Remove-Item $log -ErrorAction SilentlyContinue
     }
     finally { $env:AZUREPS_HOST_ENVIRONMENT = $savedHostEnv; $env:ACC_CLOUD = $savedAcc }
 

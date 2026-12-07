@@ -884,11 +884,11 @@ function Test-CVAzureCloudShell {
 # Cloud Shell's built-in Az is always correct; the only way into a conflict there is Install-Module on top of it,
 # which lands in the user scope. Removing that copy and restarting is the whole fix.
 $script:CVCloudShellAzFix = @(
-    "Azure Cloud Shell already ships every Az module this script needs, and loads Az.Accounts when the session starts.",
-    "The conflict comes from Az modules installed on top of those with Install-Module. Remove your copies:",
+    "Azure Cloud Shell ships most Az modules this script needs, and loads its own Az.Accounts when the session starts.",
+    "The conflict comes from newer Az modules installed on top of those with Install-Module. Remove your copies:",
     "    Get-ChildItem ~/.local/share/powershell/Modules -Directory -Filter 'Az.*' | Remove-Item -Recurse -Force",
     "Then restart Cloud Shell (the Restart button in the toolbar, or 'exit' and reopen) and re-run the script.",
-    "In Cloud Shell install only PwshSpectreConsole - never the Az modules."
+    "It will then name the few Az modules Cloud Shell lacks, with an install command that keeps the built-in Az.Accounts."
 )
 
 function Get-CVAzAccountsFloor {
@@ -1124,7 +1124,17 @@ function Assert-CVPreflight {
                 $instructions.Add("    Install-AWSToolsModule $($awsMods -join ',') -Scope CurrentUser -CleanUp -Force")
                 $instructions.Add("(A plain Install-Module of a single AWS.Tools.* module leaves an older AWS.Tools.Common in place; the exact-version requirement then fails at import and -Force will not fix it.)")
             }
-            if ($azMods.Count) {
+            if ($azMods.Count -and (Test-CVAzureCloudShell)) {
+                # Cloud Shell ships most of Az but not all of it (Az.PostgreSql / Az.VMware have been absent). Its
+                # profile has already loaded the built-in Az.Accounts, so `Update-Module Az.Accounts` - the generic
+                # advice below - is exactly what produces the version conflict. Add only the missing modules and
+                # drop any Az.Accounts that Install-Module pulled in as a dependency beside the built-in one.
+                $instructions.Add("Azure Cloud Shell ships most Az modules, but not these. Install only them, and keep Cloud Shell's own Az.Accounts:")
+                $instructions.Add("    Install-Module $($azMods -join ',') -Scope CurrentUser -Force")
+                $instructions.Add("    Remove-Item ~/.local/share/powershell/Modules/Az.Accounts -Recurse -Force -ErrorAction SilentlyContinue")
+                $instructions.Add("(Do NOT run Update-Module Az.Accounts in Cloud Shell - a second Az.Accounts beside the built-in one is what causes 'Az.Accounts version conflict'.)")
+            }
+            elseif ($azMods.Count) {
                 $instructions.Add("Azure modules - install all of them in one call, then align Az.Accounts:")
                 $instructions.Add("    Install-Module $($azMods -join ',') -Scope CurrentUser -Force -AllowClobber")
                 $instructions.Add("    Update-Module Az.Accounts")

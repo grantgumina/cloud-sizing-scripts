@@ -14,18 +14,20 @@ This PowerShell script inventories Azure resources across subscriptions to assis
    - Login to Azure Portal with verified account
    - Open Azure Cloud Shell (PowerShell mode)
 
-4. Install `PwshSpectreConsole` (needed for the interactive console UI):
+4. Install `PwshSpectreConsole` (the interactive console UI) and the two Az modules Cloud Shell does not ship:
    ```powershell
-   Install-Module PwshSpectreConsole -Scope CurrentUser -Force
+   Install-Module PwshSpectreConsole,Az.PostgreSql,Az.VMware -Scope CurrentUser -Force
+   Remove-Item ~/.local/share/powershell/Modules/Az.Accounts -Recurse -Force -ErrorAction SilentlyContinue
    ```
-   **Do not install the Az modules in Cloud Shell.** Cloud Shell already ships every Az module the script needs
-   and loads `Az.Accounts` when the session starts. Installing newer Az copies on top (the `Install-Module Az.*`
-   line from Method 2) leaves two versions side by side, and the run fails preflight with an
-   `Az.Accounts version conflict`. If that has already happened, remove your copies and restart Cloud Shell:
+   **Install no other Az modules in Cloud Shell.** Cloud Shell ships every other Az module the script needs
+   and loads its own `Az.Accounts` when the session starts. The `Remove-Item` line deletes any newer Az.Accounts
+   that `Install-Module` pulled in as a dependency. Installing the full Az list (the `Install-Module Az.*` line
+   from Method 2), or running `Update-Module Az.Accounts`, leaves two versions side by side, and the run fails
+   preflight with an `Az.Accounts version conflict`. If that has already happened, remove your copies:
    ```powershell
    Get-ChildItem ~/.local/share/powershell/Modules -Directory -Filter 'Az.*' | Remove-Item -Recurse -Force
    ```
-   Then use the Restart button in the Cloud Shell toolbar (or `exit` and reopen).
+   Then use the Restart button in the Cloud Shell toolbar (or `exit` and reopen), and repeat this step.
 
 5. Get the scripts into Cloud Shell:
    Clone the repo and change into `src/`: `git clone https://github.com/grantgumina/cloud-sizing-scripts` then `cd cloud-sizing-scripts/src`.
