@@ -58,9 +58,10 @@ This PowerShell script inventories Azure resources across subscriptions to assis
 4. Verify permissions:
    `Reader` on each target subscription. See [Permissions](#permissions) below — AKS needs more.
 
-5. Change to the script directory (where this repo was cloned/unzipped):
+5. Get the scripts and change into `src/` (the script loads its shared layer from `common/` next to it):
    ```powershell
-   cd ./Azure
+   git clone https://github.com/grantgumina/cloud-sizing-scripts
+   cd cloud-sizing-scripts/src
    ```
 
 6. (Windows only, first run) If script execution is blocked you may need (in an elevated PowerShell):

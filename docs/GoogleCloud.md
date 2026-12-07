@@ -36,9 +36,10 @@ The term "environment" here refers to the scale of the Google Cloud (GC) environ
 4. Verify permissions:
     Ensure the authenticated account has Viewer (or higher) on each project you want to include.
 
-5. Change to the script directory (where this repo was cloned/unzipped):
+5. Get the scripts and change into `src/` (the script loads its shared layer from `common/` next to it):
     ```powershell
-    cd ./GoogleCloud
+    git clone https://github.com/grantgumina/cloud-sizing-scripts
+    cd cloud-sizing-scripts/src
     ```
 
 6. (Windows only, first run) If script execution is blocked you may need (in an elevated PowerShell):

@@ -187,10 +187,16 @@
        - Login to Azure Portal with verified account
        - Open Azure Cloud Shell (PowerShell mode)
 
-    4. Upload this script:
-       Use the Cloud Shell file upload feature to upload CVAzureCloudSizingScript.ps1
+    4. Install the modules Cloud Shell does not ship, then get the scripts (paste as-is):
+       Install-PSResource -Name PwshSpectreConsole,Az.PostgreSql,Az.VMware -Scope CurrentUser -TrustRepository -SkipDependencyCheck
+       git clone https://github.com/grantgumina/cloud-sizing-scripts
+       cd cloud-sizing-scripts/src
+       Cloud Shell already has every other Az module, plus its own Az.Accounts loaded at startup. Do NOT run
+       Install-Module for Az modules, Install-Module -Force, or Update-Module Az.Accounts here: each puts a second
+       Az.Accounts beside the built-in one, and preflight stops with "Az.Accounts version conflict".
+       Clone the repo rather than uploading this file alone: the script loads its shared layer from common/.
 
-    5. Run the script:
+    5. Run the script from src/:
        ./CVAzureCloudSizingScript.ps1
        ./CVAzureCloudSizingScript.ps1 -Types VM,Storage
        ./CVAzureCloudSizingScript.ps1 -Types AKS  # AKS-only inventory
@@ -203,7 +209,8 @@
        Download from: https://github.com/PowerShell/PowerShell/releases
 
     2. Install required Azure PowerShell modules:
-       Install-Module Az.Accounts,Az.Compute,Az.Storage,Az.Monitor,Az.Resources,Az.NetAppFiles,Az.CosmosDB,Az.Sql,Az.MySql,Az.PostgreSql,Az.Aks -Force
+       Install-Module Az.Accounts,Az.Compute,Az.Storage,Az.Monitor,Az.Resources,Az.NetAppFiles,Az.CosmosDB,Az.Sql,Az.MySql,Az.PostgreSql,Az.Aks,Az.RecoveryServices,Az.VMware,Az.Network,Az.ResourceGraph,PwshSpectreConsole -Scope CurrentUser -Force
+       (Local machines only - in Azure Cloud Shell use the single Install-PSResource line above instead.)
 
     3. For AKS functionality - Install kubectl:
        Windows: choco install kubernetes-cli  OR  winget install Kubernetes.kubectl

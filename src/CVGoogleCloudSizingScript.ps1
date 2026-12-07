@@ -63,11 +63,12 @@
         - Login to Google Cloud Console with your account
         - Open Google Cloud Shell
 
-    4. Upload this script:
-        Use the Cloud Shell file upload feature to upload CVGoogleCloudSizingScript.ps1
-        - Enter PowerShell mode, by executing the command:
+    4. Install the console UI module and get the scripts (gcloud, gsutil and bq are already installed and signed in):
             pwsh
-        - run chmod +x CVGoogleCloudSizingScript.ps1 to allow the script execution permissions
+            Install-Module PwshSpectreConsole -Scope CurrentUser -Force
+            git clone https://github.com/grantgumina/cloud-sizing-scripts
+            cd cloud-sizing-scripts/src
+        Clone the repo rather than uploading this file alone: the script loads its shared layer from common/.
 
     5. Run the script:
         # For all workload, all Projects
