@@ -68,7 +68,7 @@ Method 1 — Run in AWS CloudShell
    tables, colored end-of-run summary) and is required for interactive runs; headless / automation runs started
    with `-NonInteractive` fall back to plain, pipe-safe text and do not need it.
 
-   > **Getting the scripts into CloudShell:** clone the repo — `git clone <repo-url>` then `cd cloud-sizing-scripts/src`.
+   > **Getting the scripts into CloudShell:** clone the repo — `git clone https://github.com/grantgumina/cloud-sizing-scripts` then `cd cloud-sizing-scripts/src`.
    > The scripts load their shared console layer from `common/` next to them, so run them from `src/`.
 4. (Optional) Make executable:
    ```bash

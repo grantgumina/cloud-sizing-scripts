@@ -28,7 +28,7 @@ This PowerShell script inventories Azure resources across subscriptions to assis
    Then use the Restart button in the Cloud Shell toolbar (or `exit` and reopen).
 
 5. Get the scripts into Cloud Shell:
-   Clone the repo and change into `src/`: `git clone <repo-url>` then `cd cloud-sizing-scripts/src`.
+   Clone the repo and change into `src/`: `git clone https://github.com/grantgumina/cloud-sizing-scripts` then `cd cloud-sizing-scripts/src`.
    (The script loads its shared console layer from `common/` next to it, so run it from `src/`.)
 
 6. Run the script (examples below). With no parameters it scans all accessible subscriptions and all supported resource types.

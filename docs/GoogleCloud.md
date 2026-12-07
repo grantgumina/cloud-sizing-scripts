@@ -61,11 +61,16 @@ The term "environment" here refers to the scale of the Google Cloud (GC) environ
     - Click the Cloud Shell (terminal) icon.
 
 4. Get the scripts into Cloud Shell:
-    - Clone the repo and change into `src/`: `git clone <repo-url>` then `cd cloud-sizing-scripts/src`.
+    - Clone the repo and change into `src/`: `git clone https://github.com/grantgumina/cloud-sizing-scripts` then `cd cloud-sizing-scripts/src`.
       (The script loads its shared console layer from `common/` next to it, so run it from `src/`.)
     - Enter PowerShell:
       ```bash
       pwsh
+      ```
+    - Install the console UI module (required for interactive runs; `gcloud`, `gsutil` and `bq` are already
+      installed and signed in):
+      ```powershell
+      Install-Module PwshSpectreConsole -Scope CurrentUser -Force
       ```
     - (Optional) Make executable:
       ```bash

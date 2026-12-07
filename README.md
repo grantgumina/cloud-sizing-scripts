@@ -4,10 +4,12 @@ This repository contains scripts for cloud resource discovery. They help Commvau
 
 ## Quick start
 
+**Running in your cloud's browser shell (Azure Cloud Shell, AWS CloudShell, Google Cloud Shell)?** Skip to [Run from a brand-new Cloud Shell](#run-from-a-brand-new-cloud-shell). It's a four-line paste.
+
 Clone the repo and run the script for your cloud from `src/` — no build step required:
 
 ```powershell
-git clone <repo-url>
+git clone https://github.com/grantgumina/cloud-sizing-scripts
 cd cloud-sizing-scripts/src
 
 # install the prerequisites for your cloud first (see docs/), then:
@@ -17,6 +19,74 @@ cd cloud-sizing-scripts/src
 ```
 
 Each script loads the shared console/diagnostics layer from `common/` automatically. Add `-NonInteractive` for plain, pipe-safe output (CI / automation). First time here? Work through [Setup & installation](#setup--installation) below; full parameter details are in the per-cloud docs.
+
+## Run from a brand-new Cloud Shell
+
+The fastest path: each cloud's browser shell already has PowerShell 7, the vendor CLI and your sign-in. Open it,
+paste the block for your cloud, and you're running. Nothing else from [Setup & installation](#setup--installation)
+is needed.
+
+### Azure Cloud Shell
+
+Azure Portal → Cloud Shell icon in the top bar → choose **PowerShell**. On first launch, "No storage account
+required" is fine, but then the files are lost when the session ends, so download the results before you close it.
+
+```powershell
+Install-Module PwshSpectreConsole -Scope CurrentUser -Force
+git clone https://github.com/grantgumina/cloud-sizing-scripts
+cd cloud-sizing-scripts/src
+./CVAzureCloudSizingScript.ps1
+```
+
+**Do not install the Az modules.** Cloud Shell already ships all of them and loads `Az.Accounts` at startup, so
+installing newer copies on top fails preflight with an *Az.Accounts version conflict*. If that has happened, run
+`Get-ChildItem ~/.local/share/powershell/Modules -Directory -Filter 'Az.*' | Remove-Item -Recurse -Force`, restart
+Cloud Shell (toolbar Restart button), and run again. More options: [docs/Azure.md](docs/Azure.md).
+
+### AWS CloudShell
+
+AWS Console → CloudShell icon in the top bar. It opens in bash, so start PowerShell first.
+
+```bash
+pwsh
+```
+```powershell
+Install-Module PwshSpectreConsole,ImportExcel -Scope CurrentUser -Force
+git clone https://github.com/grantgumina/cloud-sizing-scripts
+cd cloud-sizing-scripts/src
+./CVAWSCloudSizingScript.ps1 -DefaultProfile -Regions "us-east-1"
+```
+
+Most `AWS.Tools.*` modules come pre-installed. If preflight names any as missing, install exactly those with
+`Install-AWSToolsModule -Name <module>,<module> -Scope CurrentUser -CleanUp -Force` (always pass `-CleanUp`), then
+run again. Credential profiles, cross-account roles and more: [docs/AWS.md](docs/AWS.md).
+
+### Google Cloud Shell
+
+Cloud Console → Cloud Shell icon (`>_`) in the top bar. It opens in bash, so start PowerShell first.
+
+```bash
+pwsh
+```
+```powershell
+Install-Module PwshSpectreConsole -Scope CurrentUser -Force
+git clone https://github.com/grantgumina/cloud-sizing-scripts
+cd cloud-sizing-scripts/src
+./CVGoogleCloudSizingScript.ps1
+```
+
+`gcloud`, `gsutil` and `bq` are pre-installed and already signed in. The Cloud Rewind pass also needs the Cloud Asset
+API on each project (`gcloud services enable cloudasset.googleapis.com --project <id>`). Otherwise, add
+`-SkipCloudRewind`. Google Cloud Shell can cut off long runs, so for more than ~10 projects run locally instead; see
+[docs/GoogleCloud.md](docs/GoogleCloud.md).
+
+### Getting the results out
+
+Every script writes a ZIP to `~/cloud-sizing-scripts/Output/` and its log to `~/cloud-sizing-scripts/Logs/`.
+Download the ZIP with the shell's own file download (Azure: **Manage files → Download**; AWS: **Actions → Download
+file**; Google: **⋮ → Download**), giving the full path, and send it to your Commvault representative.
+
+**Already cloned in an earlier session?** `cd ~/cloud-sizing-scripts; git pull` picks up fixes before you run again.
 
 ## Setup & installation
 
@@ -107,7 +177,7 @@ The last module in each list covers the Cloud Rewind pass (`AWS.Tools.ResourceGr
 ### Step 4 — Clone and run
 
 ```powershell
-git clone <repo-url>
+git clone https://github.com/grantgumina/cloud-sizing-scripts
 cd cloud-sizing-scripts/src
 
 ./CVAzureCloudSizingScript.ps1     # run the script for your cloud
