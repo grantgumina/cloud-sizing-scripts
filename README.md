@@ -8,7 +8,7 @@ Clone the repo and run the script for your cloud from `src/` — no build step r
 
 ```powershell
 git clone <repo-url>
-cd dy-cloud-sizing-scripts/src
+cd cloud-sizing-scripts/src
 
 # install the prerequisites for your cloud first (see docs/), then:
 ./CVAWSCloudSizingScript.ps1    -DefaultProfile -Regions "us-east-1"
@@ -108,7 +108,7 @@ The last module in each list covers the Cloud Rewind pass (`AWS.Tools.ResourceGr
 
 ```powershell
 git clone <repo-url>
-cd dy-cloud-sizing-scripts/src
+cd cloud-sizing-scripts/src
 
 ./CVAzureCloudSizingScript.ps1     # run the script for your cloud
 ```

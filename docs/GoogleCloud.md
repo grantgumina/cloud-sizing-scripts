@@ -61,7 +61,7 @@ The term "environment" here refers to the scale of the Google Cloud (GC) environ
     - Click the Cloud Shell (terminal) icon.
 
 4. Get the scripts into Cloud Shell:
-    - Clone the repo and change into `src/`: `git clone <repo-url>` then `cd dy-cloud-sizing-scripts/src`.
+    - Clone the repo and change into `src/`: `git clone <repo-url>` then `cd cloud-sizing-scripts/src`.
       (The script loads its shared console layer from `common/` next to it, so run it from `src/`.)
     - Enter PowerShell:
       ```bash

@@ -14,11 +14,24 @@ This PowerShell script inventories Azure resources across subscriptions to assis
    - Login to Azure Portal with verified account
    - Open Azure Cloud Shell (PowerShell mode)
 
-4. Get the scripts into Cloud Shell:
-   Clone the repo and change into `src/`: `git clone <repo-url>` then `cd dy-cloud-sizing-scripts/src`.
+4. Install `PwshSpectreConsole` (needed for the interactive console UI):
+   ```powershell
+   Install-Module PwshSpectreConsole -Scope CurrentUser -Force
+   ```
+   **Do not install the Az modules in Cloud Shell.** Cloud Shell already ships every Az module the script needs
+   and loads `Az.Accounts` when the session starts. Installing newer Az copies on top (the `Install-Module Az.*`
+   line from Method 2) leaves two versions side by side, and the run fails preflight with an
+   `Az.Accounts version conflict`. If that has already happened, remove your copies and restart Cloud Shell:
+   ```powershell
+   Get-ChildItem ~/.local/share/powershell/Modules -Directory -Filter 'Az.*' | Remove-Item -Recurse -Force
+   ```
+   Then use the Restart button in the Cloud Shell toolbar (or `exit` and reopen).
+
+5. Get the scripts into Cloud Shell:
+   Clone the repo and change into `src/`: `git clone <repo-url>` then `cd cloud-sizing-scripts/src`.
    (The script loads its shared console layer from `common/` next to it, so run it from `src/`.)
 
-5. Run the script (examples below). With no parameters it scans all accessible subscriptions and all supported resource types.
+6. Run the script (examples below). With no parameters it scans all accessible subscriptions and all supported resource types.
 
 #### Method 2 (Alternative) – Run Locally with PowerShell 7
 

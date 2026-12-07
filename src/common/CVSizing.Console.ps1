@@ -870,6 +870,27 @@ function Test-CVRuntimeCompatibility {
     return $problems
 }
 
+function Test-CVAzureCloudShell {
+    <#
+      .SYNOPSIS  True when running inside Azure Cloud Shell.
+      .DESCRIPTION Cloud Shell matters to the Az conflict advice because the usual fix does not work there: the
+                   full Az set is pre-installed under /usr/local (Uninstall-Module cannot touch it) and the Cloud
+                   Shell profile imports Az.Accounts at session start, so a fresh session re-loads the built-in
+                   copy every time. Detected from the environment variables Cloud Shell sets.
+    #>
+    return ("$env:AZUREPS_HOST_ENVIRONMENT" -like 'cloud-shell*') -or [bool]$env:ACC_CLOUD
+}
+
+# Cloud Shell's built-in Az is always correct; the only way into a conflict there is Install-Module on top of it,
+# which lands in the user scope. Removing that copy and restarting is the whole fix.
+$script:CVCloudShellAzFix = @(
+    "Azure Cloud Shell already ships every Az module this script needs, and loads Az.Accounts when the session starts.",
+    "The conflict comes from Az modules installed on top of those with Install-Module. Remove your copies:",
+    "    Get-ChildItem ~/.local/share/powershell/Modules -Directory -Filter 'Az.*' | Remove-Item -Recurse -Force",
+    "Then restart Cloud Shell (the Restart button in the toolbar, or 'exit' and reopen) and re-run the script.",
+    "In Cloud Shell install only PwshSpectreConsole - never the Az modules."
+)
+
 function Get-CVAzAccountsFloor {
     <#
       .SYNOPSIS  Highest Az.Accounts version demanded by the given Az.<Service> modules.
@@ -937,8 +958,9 @@ function Test-CVAzModuleConflict {
                         Sort-Object Version -Descending)
     if (-not $installed.Count) { return @{ Fatal = @(); Warning = @() } }    # not installed at all -> reported as a missing module
 
-    $floor  = Get-CVAzAccountsFloor -Name $azNames
-    $loaded = @(Get-Module -Name Az.Accounts -ErrorAction SilentlyContinue | Sort-Object Version -Descending)[0]
+    $floor      = Get-CVAzAccountsFloor -Name $azNames
+    $loaded     = @(Get-Module -Name Az.Accounts -ErrorAction SilentlyContinue | Sort-Object Version -Descending)[0]
+    $cloudShell = Test-CVAzureCloudShell
 
     if ($loaded -and $floor.Version -and $loaded.Version -lt $floor.Version) {
         # Poisoned session: too-old Az.Accounts is ALREADY loaded, so its assemblies are already pinned here.
@@ -948,8 +970,11 @@ function Test-CVAzModuleConflict {
     }
     elseif ($floor.Version -and $installed[0].Version -lt $floor.Version) {
         # Nothing installed is new enough - ordering is irrelevant, the import fails either way.
+        # In Cloud Shell, Update-Module is the wrong advice: the newer Az.<Service> is itself the user-installed
+        # stray, and the caller prints the Cloud Shell fix instead.
+        $fix = if ($cloudShell) { '' } else { ' Run: Update-Module Az.Accounts -Scope CurrentUser' }
         $fatal.Add(("Az.Accounts $($installed[0].Version) is the newest version installed, but $($floor.By) requires " +
-                    "$($floor.Version) or newer. Run: Update-Module Az.Accounts -Scope CurrentUser"))
+                    "$($floor.Version) or newer.$fix"))
     }
 
     # Advisory, deliberately NOT fatal: side-by-side copies are harmless as long as Az.Accounts is imported
@@ -957,9 +982,14 @@ function Test-CVAzModuleConflict {
     # earlier partial run) loaded an older copy first. Blocking here would fail machines that work today.
     $copies = @($installed | ForEach-Object { "$($_.Version) at $($_.ModuleBase)" } | Select-Object -Unique)
     if ($copies.Count -gt 1) {
+        $keepOne = if ($cloudShell) {
+            "In Cloud Shell, remove your own copies and keep the built-in ones: " +
+            "Get-ChildItem ~/.local/share/powershell/Modules -Directory -Filter 'Az.*' | Remove-Item -Recurse -Force, then restart Cloud Shell."
+        } else {
+            "Keep exactly one: Uninstall-Module Az.Accounts -AllVersions, then reinstall into a single scope."
+        }
         $warn.Add(("Multiple Az.Accounts copies are visible on PSModulePath ($($copies -join '; ')). Loading two of " +
-                   "them in one session fails with 'Assembly with same name is already loaded'. Keep exactly one: " +
-                   "Uninstall-Module Az.Accounts -AllVersions, then reinstall into a single scope."))
+                   "them in one session fails with 'Assembly with same name is already loaded'. $keepOne"))
     }
 
     return @{ Fatal = @($fatal); Warning = @($warn) }
@@ -1033,6 +1063,11 @@ function Assert-CVPreflight {
         if ($azConflict.Fatal.Count) {
             $azInst = [System.Collections.Generic.List[string]]::new()
             foreach ($f in $azConflict.Fatal) { $azInst.Add($f) }
+            if (Test-CVAzureCloudShell) {
+                foreach ($l in $script:CVCloudShellAzFix) { $azInst.Add($l) }
+                return (Write-CVPreflightFailure -Message "Az.Accounts version conflict - the run would fail at Import-Module." `
+                                                 -Instructions $azInst -ExitOnFatal:$ExitOnFatal)
+            }
             $azInst.Add("Keep exactly ONE Az.Accounts installed, in one scope:")
             $azInst.Add("    Uninstall-Module Az.Accounts -AllVersions -Force")
             $azInst.Add("    Install-Module Az.Accounts -Scope CurrentUser -Force")

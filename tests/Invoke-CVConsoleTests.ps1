@@ -319,6 +319,38 @@ try {
     $tooOld = Test-CVAzModuleConflict -Name @('Az.Accounts','Az.Network')
     Assert-CV 'installed below floor: fatal' $tooOld.Fatal.Count 1
     Assert-True 'below-floor message names both versions' ($tooOld.Fatal[0] -match '5\.0\.0' -and $tooOld.Fatal[0] -match '5\.5\.2')
+    Assert-True 'below-floor outside Cloud Shell says Update-Module' ($tooOld.Fatal[0] -match 'Update-Module')
+
+    # Azure Cloud Shell: the built-in Az under /usr/local cannot be uninstalled and its profile re-imports
+    # Az.Accounts every session, so the generic "Uninstall-Module / Update-Module" advice cannot work there.
+    # The only fix is removing the user-scope copies and restarting Cloud Shell.
+    $savedHostEnv = $env:AZUREPS_HOST_ENVIRONMENT; $savedAcc = $env:ACC_CLOUD
+    try {
+        $env:AZUREPS_HOST_ENVIRONMENT = $null; $env:ACC_CLOUD = $null
+        Assert-CV 'Cloud Shell: not detected without its env vars' (Test-CVAzureCloudShell) $false
+        $env:AZUREPS_HOST_ENVIRONMENT = 'cloud-shell/1.0'
+        Assert-CV 'Cloud Shell: detected from AZUREPS_HOST_ENVIRONMENT' (Test-CVAzureCloudShell) $true
+
+        $csOld = Test-CVAzModuleConflict -Name @('Az.Accounts','Az.Network')
+        Assert-True 'Cloud Shell below-floor: no Update-Module advice' ($csOld.Fatal[0] -notmatch 'Update-Module')
+
+        $log = New-TmpLog
+        Initialize-CVConsole -Cloud Azure -LogPath $log -NonInteractive | Out-Null
+        $csOut = (Assert-CVPreflight -FatalModules @('Az.Accounts','Az.Network') -ExitOnFatal:$false 6>&1 | Out-String)
+        Assert-True 'Cloud Shell fatal: tells you to remove the user-scope Az copies' ($csOut -match '~/\.local/share/powershell/Modules')
+        Assert-True 'Cloud Shell fatal: tells you to restart Cloud Shell' ($csOut -match 'restart Cloud Shell')
+        Assert-True 'Cloud Shell fatal: no Uninstall-Module advice' ($csOut -notmatch 'Uninstall-Module')
+        Remove-Item $log -ErrorAction SilentlyContinue
+
+        New-Item -ItemType Directory -Force -Path (Join-Path $second 'Az.Accounts/5.0.0') | Out-Null
+        Copy-Item (Join-Path $fakeRoot 'Az.Accounts/5.0.0/Az.Accounts.psd1') (Join-Path $second 'Az.Accounts/5.0.0/') -Force
+        $env:PSModulePath = "$fakeRoot$([IO.Path]::PathSeparator)$second"
+        $csDupe = Test-CVAzModuleConflict -Name @('Az.Accounts','Az.Network')
+        Assert-True 'Cloud Shell duplicate warning: remove-and-restart advice' `
+            ($csDupe.Warning[0] -match 'restart Cloud Shell' -and $csDupe.Warning[0] -notmatch 'Uninstall-Module')
+        $env:PSModulePath = $fakeRoot
+    }
+    finally { $env:AZUREPS_HOST_ENVIRONMENT = $savedHostEnv; $env:ACC_CLOUD = $savedAcc }
 
     # ...and Assert-CVPreflight refuses the run rather than letting it die inside Import-Module.
     $log = New-TmpLog
