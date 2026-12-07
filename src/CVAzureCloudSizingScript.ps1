@@ -789,6 +789,10 @@ Write-Host "Targeting $($subs.Count) subscriptions: $($subs.Name -join ', ')" -F
 $VMs = @()  
 $StorageAccounts = @()  
 $FileShares = @()  
+# Storage account ids (lower-case) whose File Shares the DP pass listed completely, including "supports no Azure
+# Files" (= zero shares). The Cloud Rewind pass reuses only these and lists the rest itself, so an account the DP
+# pass skipped on an error is never mistaken for one with zero shares.
+$FileShareListedAccounts = New-Object 'System.Collections.Generic.HashSet[string]'
 $NetAppVolumes = @()  
 # Renamed SQL collections to reduce similarity with original source
 $SqlInstancesInventory = @()
@@ -1229,8 +1233,10 @@ foreach ($sub in $subs) {
 
                                     $FileShares += New-Object -TypeName PSObject -Property $fileShareObj
                                 }
+                                [void]$FileShareListedAccounts.Add("$($sa.Id)".ToLowerInvariant())
                             } else {
                                 Write-Verbose "Skipping File Share query for $($sa.StorageAccountName) because it does not support Azure Files."
+                                [void]$FileShareListedAccounts.Add("$($sa.Id)".ToLowerInvariant())
                             }
                         } catch {
                             Write-CVLog "Error getting Azure File Storage information: $($_.Exception.Message)" -Level Warning -Source 'FileShare' -Scope @{ Subscription = $sub.Name; StorageAccount = $sa.StorageAccountName }
@@ -2706,6 +2712,9 @@ if (-not $SkipCloudRewind) {
     # Discovery returns resources already attach/exclusion-filtered (KQL for Graph, Test-CVAzureCloudRewindInclude
     # for Arm), so the classify loop below must NOT re-apply the inclusion test.
     $crItems = @(Invoke-CVAzureCloudRewindDiscovery -Backend $CloudRewindDiscovery -Subs $subs)
+    # Billable children that need one call per parent (File Shares, Cosmos DB Tables + the Cosmos keyspaces /
+    # databases from the same calls). File Shares the DP pass already listed are reused, not fetched again.
+    $crItems += @(Invoke-CVAzureCloudRewindCallChildDiscovery -Items $crItems -FileShares $FileShares -ListedStorageAccountIds $FileShareListedAccounts)
 
     foreach ($it in $crItems) {
         if (-not (Test-CVResourceMatch -ResourceGroup $it.ResourceGroup -Tags $it.Tags -FilterResourceGroups $ResourceGroups -FilterTags $Tags)) { continue }

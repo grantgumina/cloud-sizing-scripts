@@ -176,20 +176,25 @@ function CountOf { param([string]$Haystack, [string]$Needle) ([regex]::Matches($
 Write-Host "`n[13] Azure Resource Graph KQL builder"
 $kql  = Get-CVAzureCloudRewindGraphQuery
 $aztx = Get-CVAzureCloudRewindTaxonomy
-# Every taxonomy type is present (types can never silently drop out of the query).
-foreach ($t in (@($aztx.Billable) + @($aztx.NonBillable))) { Assert-CV "kql has $t" ($kql.Contains($t)) $true }
+# Every top-level taxonomy type is present (types can never silently drop out of the query) ...
+foreach ($t in @($aztx.TopLevel)) { Assert-CV "kql has $t" ($kql.Contains("'$t'")) $true }
+# ... and child types are NOT: the resources table has no row for them, they come from the child queries.
+foreach ($t in @(@($aztx.Billable) + @($aztx.NonBillable) | Where-Object { $aztx.TopLevel -notcontains $_ })) {
+    Assert-CV "child $t not in main kql" ($kql.Contains("'$t'")) $false
+}
 # Each attach/exclusion predicate is present.
 Assert-CV 'disk predicate'  ($kql.Contains("isnotempty(managedBy) and isempty(tostring(properties.osType))")) $true
 Assert-CV 'pip predicate'   ($kql.Contains("isnotempty(tostring(properties.ipConfiguration.id))")) $true
 Assert-CV 'vmss predicate'  ($kql.Contains("tostring(properties.orchestrationMode) =~ 'Uniform'")) $true
 Assert-CV 'sqldb predicate' ($kql.Contains("name !~ 'master'")) $true
 Assert-CV 'nic predicate'   ($kql.Contains("isnotempty(tostring(properties.virtualMachine.id))")) $true
+Assert-CV 'front door predicate' ($kql.Contains("tostring(sku.name) has 'AzureFrontDoor'")) $true
 # Paging contract: query targets the resources table and projects id.
 Assert-CV 'targets resources' ($kql.TrimStart().StartsWith('resources')) $true
 Assert-CV 'projects id'       ($kql.Contains('| project id')) $true
 # GUARD (the important regression test): each conditional type appears EXACTLY ONCE - inside its guarded clause,
 # never also in the unconditional in~ list (a leak there would count unattached disks/IPs/NICs and the master DB).
-foreach ($ct in @('Microsoft.Compute/disks','Microsoft.Network/publicIPAddresses','Microsoft.Compute/virtualMachineScaleSets','Microsoft.Sql/servers/databases','Microsoft.Network/networkInterfaces')) {
+foreach ($ct in @('Microsoft.Compute/disks','Microsoft.Network/publicIPAddresses','Microsoft.Compute/virtualMachineScaleSets','Microsoft.Sql/servers/databases','Microsoft.Network/networkInterfaces','Microsoft.Cdn/profiles')) {
     Assert-CV "$ct appears once (guarded)" (CountOf $kql "'$ct'") 1
     Assert-CV "$ct is guarded"             ($kql.Contains("type =~ '$ct' and")) $true
 }
@@ -217,9 +222,11 @@ function Get-AzResource {
         [pscustomobject]@{ ResourceType='Microsoft.Foo/bar';                  Name='x';   ResourceGroupName='rg3'; Location='eastus'; ResourceId='/id3'; Tags=@{} }  # not in taxonomy -> dropped
     )
 }
+function Get-AzResourceGroup { @([pscustomobject]@{ ResourceGroupName='rg1'; Location='eastus'; ResourceId='/subscriptions/sub1/resourceGroups/rg1'; Tags=@{} }) }
 $dispSubs = @([pscustomobject]@{ Id='sub1'; Name='Sub One'; TenantId='ten1' })
 $disc = @(Invoke-CVAzureCloudRewindDiscovery -Backend Arm -Subs $dispSubs)
-Assert-CV 'dispatcher returns 2 (foo dropped)' $disc.Count 2
+Assert-CV 'dispatcher returns 3 (foo dropped, + 1 resource group)' $disc.Count 3
+Assert-CV 'ARM path counts resource groups' (@($disc | Where-Object Type -eq 'Microsoft.Resources/subscriptions/resourceGroups').Count) 1
 Assert-CV 'element is NOT a nested array'      ($disc[0] -is [System.Array]) $false
 Assert-CV 'ResourceGroup is a plain string'    ($disc[0].ResourceGroup -is [string]) $true
 Assert-CV 'SubscriptionName mapped'            $disc[0].SubscriptionName 'Sub One'
@@ -240,6 +247,7 @@ $script:MtTenantOfSub  = @{ subA1 = 'tenantA'; subA2 = 'tenantA'; subB1 = 'tenan
 function Get-AzContext { [pscustomobject]@{ Tenant = [pscustomobject]@{ Id = $script:CtxTenant }; Subscription = [pscustomobject]@{ Id = 'subB1' } } }
 function Set-AzContext { param($TenantId, $SubscriptionId, $Context, $ErrorAction) if ($TenantId) { $script:SetCtxTenants += "$TenantId"; $script:CtxTenant = "$TenantId" } }
 function Search-AzGraph { param($Query, $Subscription, $First, $SkipToken)
+    if ($Query -notmatch '^\s*resources\s*\|\s*where type in~') { return @() }   # child queries: no rows in this test
     @($Subscription | Where-Object { $script:MtTenantOfSub["$_"] -eq $script:CtxTenant } | ForEach-Object { [pscustomobject]@{ id="/subs/$_/vm"; name="vm-$_"; type='microsoft.compute/virtualmachines'; resourceGroup='rg'; location='eastus'; subscriptionId=$_; tenantId='t'; tags=$null } }) }
 $mtSubs = @(
     [pscustomobject]@{ Id='subA1'; Name='A1'; TenantId='tenantA' }
@@ -252,6 +260,127 @@ Assert-CV 'switched context to tenantA'        ($script:SetCtxTenants -contains 
 Assert-CV 'subA2 present (2nd sub of tenantA)'  ([bool](@($g | Where-Object { $_.Name -eq 'vm-subA2' }).Count)) $true
 # The regression guard: tenantB is the STARTING context, so it is the tenant a stale $currentTenant strands.
 Assert-CV 'subB1 present (starting tenant)'     ([bool](@($g | Where-Object { $_.Name -eq 'vm-subB1' }).Count)) $true
+
+Write-Host "`n[17] Azure type table (Cloud Rewind supported-resources list, 2026-11-23)"
+$tt = @(Get-CVAzureCloudRewindTypeTable)
+Assert-CV 'no type listed twice'           (@($tt.Type | Group-Object | Where-Object Count -gt 1).Count) 0
+Assert-CV 'every type has a label'         (@($tt | Where-Object { -not $_.Label }).Count) 0
+Assert-CV 'billable count'                 $aztx.Billable.Count 44
+Assert-CV 'non-billable count'             $aztx.NonBillable.Count 38
+# The three types kept billable although the 2026-11 list omits them (owner's call, pending CR confirmation).
+Assert-CV 'pending = VM, disk, SQL DB'     (($aztx.Pending | Sort-Object) -join ',') 'Microsoft.Compute/disks,Microsoft.Compute/virtualMachines,Microsoft.Sql/servers/databases'
+foreach ($pt in $aztx.Pending) { Assert-CV "$pt still billable" (Get-CVCloudRewindBillable -ResourceType $pt -Taxonomy $aztx) $true }
+# Spot checks across the new categories, both sides.
+foreach ($bt in 'Microsoft.ContainerService/managedClusters','Microsoft.DocumentDB/databaseAccounts','Microsoft.Cache/redisEnterprise',
+                'Microsoft.Storage/storageAccounts/fileServices/shares','Microsoft.DocumentDB/databaseAccounts/tables','Microsoft.Network/virtualNetworkGateways',
+                'Microsoft.ServiceBus/namespaces','Microsoft.SignalRService/WebPubSub','Microsoft.Cdn/profiles','Microsoft.Compute/diskEncryptionSets') {
+    Assert-CV "billable: $bt" (Get-CVCloudRewindBillable -ResourceType $bt -Taxonomy $aztx) $true }
+foreach ($nt in 'Microsoft.Insights/components','Microsoft.Network/bastionHosts','Microsoft.Network/virtualNetworks/subnets',
+                'Microsoft.ContainerService/managedClusters/agentPools','Microsoft.Resources/subscriptions/resourceGroups','Microsoft.Network/privateDnsZones') {
+    Assert-CV "non-billable: $nt" (Get-CVCloudRewindBillable -ResourceType $nt -Taxonomy $aztx) $false }
+# Dropped (not on the 2026-11 list): managed images.
+Assert-CV 'managed images no longer counted' ($null -eq (Get-CVCloudRewindBillable -ResourceType 'Microsoft.Compute/images' -Taxonomy $aztx)) $true
+# Not enumerated on purpose (call-per-parent, non-billable): absent from the table, so never half-counted.
+foreach ($skip in 'Microsoft.KeyVault/vaults/secrets','Microsoft.ServiceBus/namespaces/queues','Microsoft.Web/sites/functions') {
+    Assert-CV "not enumerated: $skip" ($null -eq (Get-CVCloudRewindBillable -ResourceType $skip -Taxonomy $aztx)) $true }
+# Every non-top-level type has a discovery path: a props spec, a dedicated Graph query, or the call-child pass.
+$propTypes  = @((Get-CVAzureCloudRewindPropChildSpecs).Type)
+$graphChild = @((Get-CVAzureCloudRewindChildGraphQueries).Keys)
+foreach ($e in @($tt | Where-Object Source -ne 'Top')) {
+    $covered = switch ($e.Source) { 'Props' { $propTypes -contains $e.Type } 'Table' { $graphChild -contains $e.Type } 'Call' { $e.Type -like 'Microsoft.Storage/*' -or $e.Type -like 'Microsoft.DocumentDB/databaseAccounts/*' } default { $false } }
+    Assert-CV "discovery path for $($e.Type)" $covered $true }
+Assert-CV 'category: lower-case Graph type'   (Get-CVAzureCloudRewindCategory 'microsoft.cdn/profiles') 'Azure Front Door'
+Assert-CV 'category: function apps share sites' (Get-CVAzureCloudRewindCategory 'Microsoft.Web/sites') 'App Service / Function App'
+# Front Door Standard/Premium share Microsoft.Cdn/profiles with classic CDN profiles; only Front Door counts.
+Assert-CV 'Front Door Premium counted' (Test-CVAzureCloudRewindInclude -Resource ([pscustomobject]@{ ResourceType='Microsoft.Cdn/profiles'; Name='fd'; ResourceGroupName='rg'; Sku=[pscustomobject]@{ Name='Premium_AzureFrontDoor' } })) $true
+Assert-CV 'classic CDN profile excluded' (Test-CVAzureCloudRewindInclude -Resource ([pscustomobject]@{ ResourceType='Microsoft.Cdn/profiles'; Name='cdn'; ResourceGroupName='rg'; Sku=[pscustomobject]@{ Name='Standard_Microsoft' } })) $false
+
+Write-Host "`n[18] Child Resource Graph queries (free: read from parent properties / other tables)"
+$cq = Get-CVAzureCloudRewindChildGraphQueries
+foreach ($k in $cq.Keys) {
+    Assert-CV "$k projects id (paging)"           ($cq[$k].Contains('| project id')) $true
+    Assert-CV "$k projects the shared columns"    ($cq[$k] -match 'resourceGroup' -and $cq[$k] -match 'subscriptionId' -and $cq[$k] -match 'tags') $true
+}
+foreach ($s in (Get-CVAzureCloudRewindPropChildSpecs)) {
+    Assert-CV "$($s.Type): expands parent property" ($cq[$s.Type].Contains("mv-expand child = properties.$($s.Property)")) $true
+    # The default mv-expand cap is 128 per row; a bigger VNet would silently undercount.
+    Assert-CV "$($s.Type): mv-expand limit raised"   ($cq[$s.Type].Contains('limit 2000')) $true
+    Assert-CV "$($s.Type): emits the child type"     ($cq[$s.Type].Contains("type = '$($s.Type)'")) $true
+}
+Assert-CV 'VMSS VMs come from computeresources'   ($cq['Microsoft.Compute/virtualMachineScaleSets/virtualMachines'].TrimStart().StartsWith('computeresources')) $true
+Assert-CV 'resource groups from resourcecontainers' ($cq['Microsoft.Resources/subscriptions/resourceGroups'].TrimStart().StartsWith('resourcecontainers')) $true
+
+Write-Host "`n[19] Child item shape (inherits the parent's scope)"
+$par = [pscustomobject]@{ Type='Microsoft.Network/virtualNetworks'; Name='vnet1'; ResourceGroup='rgN'; Location='westus'; SubscriptionId='s1'; SubscriptionName='S1'; TenantId='t1'; Id='/subs/s1/vnet1'; Tags=@{ Env='Prod' } }
+$ci = New-CVAzureCloudRewindChildItem -Parent $par -Type 'Microsoft.Network/virtualNetworks/subnets' -Name 'default' -Id '/subs/s1/vnet1/subnets/default'
+Assert-CV 'child name is parent/child'   $ci.Name 'vnet1/default'
+Assert-CV 'child inherits RG'            $ci.ResourceGroup 'rgN'
+Assert-CV 'child inherits tags (filters)' (Get-CVTagValue -Tags $ci.Tags -Key 'Env') 'Prod'
+$ap = New-CVAzureCloudRewindChildItem -Parent $par -Type 'Microsoft.ContainerService/managedClusters/agentPools' -Name 'pool1'
+Assert-CV 'missing id synthesized'       $ap.Id '/subs/s1/vnet1/agentPools/pool1'
+$rc = New-CVAzureCloudRewindChildItem -Parent $par -Type 'Microsoft.Network/firewallPolicies/ruleCollectionGroups' -Id '/p/ruleCollectionGroups/rcg9'
+Assert-CV 'missing name taken from id'   $rc.Name 'vnet1/rcg9'
+
+Write-Host "`n[20] Cosmos API + share-parent helpers"
+Assert-CV 'Table account'      (Get-CVAzureCosmosApi -Kind 'GlobalDocumentDB' -Capabilities @('EnableTable')) 'Table'
+Assert-CV 'Cassandra account'  (Get-CVAzureCosmosApi -Kind 'GlobalDocumentDB' -Capabilities @('EnableCassandra')) 'Cassandra'
+Assert-CV 'Gremlin account'    (Get-CVAzureCosmosApi -Kind 'GlobalDocumentDB' -Capabilities @('EnableGremlin')) 'Gremlin'
+Assert-CV 'Mongo by kind'      (Get-CVAzureCosmosApi -Kind 'MongoDB') 'Mongo'
+Assert-CV 'plain = NoSQL'      (Get-CVAzureCosmosApi -Kind 'GlobalDocumentDB') 'NoSQL'
+Assert-CV 'serverless cap ignored' (Get-CVAzureCosmosApi -Kind 'GlobalDocumentDB' -Capabilities @('EnableServerless')) 'NoSQL'
+Assert-CV 'share parent id'    (Get-CVAzureShareParentId '/subscriptions/S/resourceGroups/R/providers/Microsoft.Storage/storageAccounts/SA1/fileServices/default/shares/x') '/subscriptions/s/resourcegroups/r/providers/microsoft.storage/storageaccounts/sa1'
+Assert-CV 'non-share id -> empty' (Get-CVAzureShareParentId '/subscriptions/S/x') ''
+
+Write-Host "`n[21] Call-per-parent children: File Shares (DP reuse) + Cosmos DB children"
+$script:CallLog = New-Object System.Collections.Generic.List[string]
+$script:Warnings = New-Object System.Collections.Generic.List[string]
+function Write-CVLog { param($Message, $Level, $Source) if ($Level -eq 'Warning') { $script:Warnings.Add("$Message") } }
+function Get-AzContext { [pscustomobject]@{ Tenant = [pscustomobject]@{ Id = 't1' } } }
+function Set-AzContext { param($SubscriptionId, $TenantId, $Context, $ErrorAction) }
+function Get-AzRmStorageShare { param($ResourceGroupName, $StorageAccountName, $ErrorAction)
+    $script:CallLog.Add("share:$StorageAccountName")
+    switch ($StorageAccountName) {
+        'blobonly' { throw 'FeatureNotSupportedForAccount: File is not supported for the account.' }
+        'broken'   { throw 'AuthorizationFailed' }
+        default    { @([pscustomobject]@{ Name = 'live1'; Id = "/sa/$StorageAccountName/fileServices/default/shares/live1" }) } } }
+function Get-AzCosmosDBAccount { param($ResourceGroupName, $Name, $ErrorAction)
+    $script:CallLog.Add("cosmos:$Name")
+    switch ($Name) {
+        'tbl'   { [pscustomobject]@{ Kind = 'GlobalDocumentDB'; Capabilities = @([pscustomobject]@{ Name = 'EnableTable' }) } }
+        'mongo' { [pscustomobject]@{ Kind = 'MongoDB'; Capabilities = @() } }
+        default { [pscustomobject]@{ Kind = 'GlobalDocumentDB'; Capabilities = @() } } } }
+function Get-AzCosmosDBTable { param($ResourceGroupName, $AccountName, $ErrorAction) @(1..3 | ForEach-Object { [pscustomobject]@{ Name = "t$_"; Id = "/c/$AccountName/tables/t$_" } }) }
+function Get-AzCosmosDBSqlDatabase { param($ResourceGroupName, $AccountName, $ErrorAction) @([pscustomobject]@{ Name = 'db1'; Id = "/c/$AccountName/sqlDatabases/db1" }) }
+function Get-AzCosmosDBCassandraKeyspace { param($ResourceGroupName, $AccountName, $ErrorAction) $script:CallLog.Add('keyspace'); @() }
+function P { param($Type, $Name) [pscustomobject]@{ Type=$Type; Name=$Name; ResourceGroup='rg'; Location='eastus'; SubscriptionId='s1'; SubscriptionName='S1'; TenantId='t1'
+    Id="/subscriptions/s1/resourceGroups/rg/providers/$Type/$Name"; Tags=@{} } }
+$sa = 'Microsoft.Storage/storageAccounts'; $cd = 'Microsoft.DocumentDB/databaseAccounts'
+$parents = @( (P $sa 'dpsa'), (P $sa 'dpempty'), (P $sa 'notlisted'), (P $sa 'blobonly'), (P $sa 'broken'),
+              (P $cd 'tbl'), (P $cd 'nosql'), (P $cd 'mongo'), (P 'Microsoft.Compute/virtualMachines' 'vm1') )
+$dpShares = @(
+    [pscustomobject]@{ Name = 'a'; ResourceId = "/subscriptions/s1/resourceGroups/rg/providers/$sa/dpsa/fileServices/default/shares/a" }
+    [pscustomobject]@{ Name = 'b'; ResourceId = "/subscriptions/s1/resourceGroups/rg/providers/$sa/dpsa/fileServices/default/shares/b" }
+)
+$listedIds = @("/subscriptions/s1/resourceGroups/rg/providers/$sa/dpsa".ToLowerInvariant(), "/subscriptions/s1/resourceGroups/rg/providers/$sa/dpempty".ToLowerInvariant())
+$kids = @(Invoke-CVAzureCloudRewindCallChildDiscovery -Items $parents -FileShares $dpShares -ListedStorageAccountIds $listedIds)
+$shares = @($kids | Where-Object Type -eq 'Microsoft.Storage/storageAccounts/fileServices/shares')
+Assert-CV 'DP-listed account: its 2 shares reused'      (@($shares | Where-Object Name -like 'dpsa/*').Count) 2
+Assert-CV 'DP-listed accounts: no share call made'      (@($script:CallLog | Where-Object { $_ -in 'share:dpsa','share:dpempty' }).Count) 0
+Assert-CV 'DP-listed empty account: zero shares'        (@($shares | Where-Object Name -like 'dpempty/*').Count) 0
+Assert-CV 'not-listed account: listed live'             (@($shares | Where-Object Name -eq 'notlisted/live1').Count) 1
+Assert-CV 'blob-only account: zero shares'             (@($shares | Where-Object Name -like 'blobonly/*').Count) 0
+# 'broken' is a real failure and is reported; 'blobonly' (FeatureNotSupported) is not, so the count is 1, not 2.
+Assert-CV 'only the real failure is reported'           ([bool]($script:Warnings -match 'could not list File Shares for 1 account')) $true
+Assert-CV 'Cosmos Table account: 3 tables (billable)'   (@($kids | Where-Object Type -eq 'Microsoft.DocumentDB/databaseAccounts/tables').Count) 3
+Assert-CV 'Cosmos NoSQL account: 1 database'            (@($kids | Where-Object Type -eq 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases').Count) 1
+Assert-CV 'Mongo account: no child call'                ($script:CallLog -contains 'keyspace') $false
+Assert-CV 'non-parent types ignored'                    (@($kids | Where-Object Name -like 'vm1*').Count) 0
+$tblKid = @($kids | Where-Object Type -eq 'Microsoft.DocumentDB/databaseAccounts/tables')[0]
+$dbKid  = @($kids | Where-Object Type -eq 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases')[0]
+Assert-CV 'Cosmos table classifies billable'            (Get-CVCloudRewindBillable -ResourceType $tblKid.Type -Taxonomy $aztx) $true
+Assert-CV 'Cosmos NoSQL db classifies non-billable'     (Get-CVCloudRewindBillable -ResourceType $dbKid.Type -Taxonomy $aztx) $false
+Assert-CV 'File Share classifies billable'              (Get-CVCloudRewindBillable -ResourceType $shares[0].Type -Taxonomy $aztx) $true
+Assert-CV 'no parents -> no calls, empty'               (@(Invoke-CVAzureCloudRewindCallChildDiscovery -Items @((P 'Microsoft.Compute/virtualMachines' 'x'))).Count) 0
 
 Write-Host ("`n{0}  {1} passed, {2} failed  {0}" -f ('=' * 6), $script:Pass, $script:Fail) -ForegroundColor ($script:Fail ? 'Red' : 'Green')
 exit ($script:Fail -gt 0 ? 1 : 0)
