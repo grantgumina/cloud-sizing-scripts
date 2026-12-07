@@ -962,6 +962,18 @@ function Test-CVAzModuleConflict {
     $loaded     = @(Get-Module -Name Az.Accounts -ErrorAction SilentlyContinue | Sort-Object Version -Descending)[0]
     $cloudShell = Test-CVAzureCloudShell
 
+    # What a by-name `Import-Module Az.Accounts` (the scripts' own import) would load: the highest version in the
+    # FIRST PSModulePath directory that has one - an older user-scope copy still beats a newer AllUsers one.
+    $byName = $null
+    foreach ($root in @($env:PSModulePath -split [IO.Path]::PathSeparator | Where-Object { $_ })) {
+        $prefix = (Join-Path $root 'Az.Accounts').TrimEnd('\', '/')
+        $hit = @($installed | Where-Object {
+            $b = $_.ModuleBase.TrimEnd('\', '/')
+            $b -eq $prefix -or $b.StartsWith($prefix + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)
+        })
+        if ($hit.Count) { $byName = $hit[0]; break }
+    }
+
     if ($loaded -and $floor.Version -and $loaded.Version -lt $floor.Version) {
         # Poisoned session: too-old Az.Accounts is ALREADY loaded, so its assemblies are already pinned here.
         # This is the case that produced an unreadable wall of loader errors instead of one clear sentence.
@@ -975,6 +987,16 @@ function Test-CVAzModuleConflict {
         $fix = if ($cloudShell) { '' } else { ' Run: Update-Module Az.Accounts -Scope CurrentUser' }
         $fatal.Add(("Az.Accounts $($installed[0].Version) is the newest version installed, but $($floor.By) requires " +
                     "$($floor.Version) or newer.$fix"))
+    }
+    elseif ($loaded -and $byName -and $byName.Version -ne $loaded.Version) {
+        # Seen in Azure Cloud Shell: the profile loaded the built-in 5.5.3, then `Install-Module ... -Force` dropped a
+        # newer Az.Accounts into the user scope (-Force makes PowerShellGet install dependencies that are already
+        # satisfied). The scripts' `Import-Module Az.Accounts` would now resolve to the user copy and throw. Two
+        # copies on disk is only a warning below; two DIFFERENT versions between "loaded" and "what Import-Module
+        # picks" is certain to fail, so it must block here instead of dying a few lines later.
+        $fatal.Add(("Az.Accounts $($loaded.Version) is already loaded in this session (from $($loaded.ModuleBase)), but " +
+                    "'Import-Module Az.Accounts' would load $($byName.Version) from $($byName.ModuleBase), which fails with " +
+                    "'Assembly with same name is already loaded'."))
     }
 
     # Advisory, deliberately NOT fatal: side-by-side copies are harmless as long as Az.Accounts is imported
@@ -1127,12 +1149,13 @@ function Assert-CVPreflight {
             if ($azMods.Count -and (Test-CVAzureCloudShell)) {
                 # Cloud Shell ships most of Az but not all of it (Az.PostgreSql / Az.VMware have been absent). Its
                 # profile has already loaded the built-in Az.Accounts, so `Update-Module Az.Accounts` - the generic
-                # advice below - is exactly what produces the version conflict. Add only the missing modules and
-                # drop any Az.Accounts that Install-Module pulled in as a dependency beside the built-in one.
-                $instructions.Add("Azure Cloud Shell ships most Az modules, but not these. Install only them, and keep Cloud Shell's own Az.Accounts:")
-                $instructions.Add("    Install-Module $($azMods -join ',') -Scope CurrentUser -Force")
-                $instructions.Add("    Remove-Item ~/.local/share/powershell/Modules/Az.Accounts -Recurse -Force -ErrorAction SilentlyContinue")
-                $instructions.Add("(Do NOT run Update-Module Az.Accounts in Cloud Shell - a second Az.Accounts beside the built-in one is what causes 'Az.Accounts version conflict'.)")
+                # advice below - is exactly what produces the version conflict. Install-Module is no good either: it
+                # needs -Force to get past Cloud Shell's untrusted PSGallery, and -Force makes PowerShellGet 2.2.5
+                # install the newest Az.Accounts as a dependency even though the built-in one satisfies it.
+                # Install-PSResource (bundled with pwsh 7.4+) with -SkipDependencyCheck installs only what is named.
+                $instructions.Add("Azure Cloud Shell ships most Az modules, but not these. Install only them, keeping Cloud Shell's own Az.Accounts:")
+                $instructions.Add("    Install-PSResource -Name $($azMods -join ',') -Scope CurrentUser -TrustRepository -SkipDependencyCheck")
+                $instructions.Add("(Not Install-Module -Force or Update-Module Az.Accounts: both put a second Az.Accounts beside the built-in one, which is what causes 'Az.Accounts version conflict'.)")
             }
             elseif ($azMods.Count) {
                 $instructions.Add("Azure modules - install all of them in one call, then align Az.Accounts:")

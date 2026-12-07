@@ -355,8 +355,12 @@ try {
         $log = New-TmpLog
         Initialize-CVConsole -Cloud Azure -LogPath $log -NonInteractive | Out-Null
         $csMiss = (Assert-CVPreflight -FatalModules @('Az.Accounts','Az.Network','Az.NotInstalledFake') -ExitOnFatal:$false 6>&1 | Out-String)
-        Assert-True 'Cloud Shell missing Az: installs only the missing module' ($csMiss -match 'Install-Module Az\.NotInstalledFake -Scope CurrentUser')
-        Assert-True 'Cloud Shell missing Az: removes a pulled-in Az.Accounts' ($csMiss -match 'Modules/Az\.Accounts')
+        # Install-Module needs -Force past Cloud Shell's untrusted PSGallery, and -Force makes PowerShellGet 2.2.5
+        # install the newest Az.Accounts as a dependency even when the built-in one satisfies it (reproduced in a
+        # pwsh 7.6.9 container). Install-PSResource -SkipDependencyCheck installs only what is named.
+        Assert-True 'Cloud Shell missing Az: installs only the missing module, skipping dependencies' `
+            ($csMiss -match 'Install-PSResource -Name Az\.NotInstalledFake -Scope CurrentUser -TrustRepository -SkipDependencyCheck')
+        Assert-True 'Cloud Shell missing Az: never prints an Install-Module command' ($csMiss -notmatch '(?m)^\s+Install-Module')
         Assert-True 'Cloud Shell missing Az: never says to run Update-Module' ($csMiss -notmatch '(?m)^\s+Update-Module')
         Remove-Item $log -ErrorAction SilentlyContinue
     }
@@ -388,11 +392,51 @@ if (@(Get-Module -Name Az.Accounts).Count -ne 1) { 'SETUP-DIRTY'; exit 1 }
     Assert-True 'poisoned-session setup: only the fake Az.Accounts is loaded' ($childOut -notmatch 'SETUP-DIRTY')
     Assert-True 'loaded-too-old says the session cannot be repaired' ($childOut -match 'already loaded in this session')
     Assert-True 'loaded-too-old names the version actually loaded'   ($childOut -match '5\.0\.0')
+
+    # The Cloud Shell state after `Install-Module ... -Force`: the profile loaded the built-in (AllUsers) 5.5.3,
+    # and a NEWER copy now sits in the user path, which comes first on PSModulePath. The floor is satisfied and
+    # the copy count alone is only a warning - but the script's own by-name `Import-Module Az.Accounts` resolves to
+    # the user copy and throws 'Assembly with same name is already loaded'. That must be fatal, not a warning.
+    # Child processes for the same reason as the poisoned-session case above.
+    $userRoot = "${fakeRoot}_user"; $builtinRoot = "${fakeRoot}_builtin"
+    foreach ($pair in @(@($builtinRoot, '5.5.3'), @($userRoot, '5.5.5'))) {
+        $d = Join-Path $pair[0] "Az.Accounts/$($pair[1])"
+        New-Item -ItemType Directory -Force -Path $d | Out-Null
+        "@{ ModuleVersion = '$($pair[1])'; GUID = '$([Guid]::NewGuid())'; FunctionsToExport = @(); CmdletsToExport = @() }" |
+            Set-Content -Path (Join-Path $d 'Az.Accounts.psd1') -Encoding utf8
+    }
+    $nd = Join-Path $builtinRoot 'Az.Network/8.1.0'
+    New-Item -ItemType Directory -Force -Path $nd | Out-Null
+    "@{ ModuleVersion = '8.1.0'; GUID = '$([Guid]::NewGuid())'; FunctionsToExport = @(); ModuleList = @(@{ModuleName = 'Az.Accounts'; ModuleVersion = '5.5.3'}) }" |
+        Set-Content -Path (Join-Path $nd 'Az.Network.psd1') -Encoding utf8
+    $sep = [IO.Path]::PathSeparator
+    $shadow = @{}
+    foreach ($case in @(
+        @{ Name = 'shadowed'; Load = (Join-Path $builtinRoot 'Az.Accounts/5.5.3/Az.Accounts.psd1') },
+        @{ Name = 'aligned';  Load = (Join-Path $userRoot    'Az.Accounts/5.5.5/Az.Accounts.psd1') })) {
+        $cs = Join-Path $fakeRoot "shadow-$($case.Name).ps1"
+        @"
+. '$helperPath'
+`$env:PSModulePath = '$userRoot$sep$builtinRoot'
+Import-Module '$($case.Load)' -Force
+if (@(Get-Module -Name Az.Accounts).Count -ne 1) { 'SETUP-DIRTY'; exit 1 }
+`$r = Test-CVAzModuleConflict -Name @('Az.Accounts','Az.Network')
+'FATAL=' + `$r.Fatal.Count + ' WARN=' + `$r.Warning.Count
+`$r.Fatal -join ' | '
+"@ | Set-Content -Path $cs -Encoding utf8
+        $shadow[$case.Name] = (& pwsh -NoProfile -File $cs 2>&1 | Out-String)
+    }
+    Assert-True 'shadowed setup: only one Az.Accounts is loaded' (($shadow.Values -join '') -notmatch 'SETUP-DIRTY')
+    Assert-True 'loaded built-in shadowed by a newer user copy: fatal' ($shadow['shadowed'] -match 'FATAL=1')
+    Assert-True 'shadowed fatal names both versions and the real error' `
+        ($shadow['shadowed'] -match '5\.5\.3' -and $shadow['shadowed'] -match 'would load 5\.5\.5' -and $shadow['shadowed'] -match 'Assembly with same name')
+    Assert-True 'loaded copy IS what Import-Module picks: warning only, not fatal' ($shadow['aligned'] -match 'FATAL=0 WARN=1')
 }
 finally {
     $env:PSModulePath = $savedPSModulePath
     Remove-Item $fakeRoot -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item "${fakeRoot}_scope2" -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item "${fakeRoot}_user", "${fakeRoot}_builtin" -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 # ---------------------------------------------------------------------------

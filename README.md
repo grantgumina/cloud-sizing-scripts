@@ -32,18 +32,18 @@ Azure Portal → Cloud Shell icon in the top bar → choose **PowerShell**. On f
 required" is fine, but then the files are lost when the session ends, so download the results before you close it.
 
 ```powershell
-Install-Module PwshSpectreConsole,Az.PostgreSql,Az.VMware -Scope CurrentUser -Force
-Remove-Item ~/.local/share/powershell/Modules/Az.Accounts -Recurse -Force -ErrorAction SilentlyContinue
+Install-PSResource -Name PwshSpectreConsole,Az.PostgreSql,Az.VMware -Scope CurrentUser -TrustRepository -SkipDependencyCheck
 git clone https://github.com/grantgumina/cloud-sizing-scripts
 cd cloud-sizing-scripts/src
 ./CVAzureCloudSizingScript.ps1
 ```
 
-**Install only the Az modules shown above.** Cloud Shell ships every other Az module the script needs and loads
-its own `Az.Accounts` at startup. Cloud Shell doesn't include Az.PostgreSql and Az.VMware, so the block adds them.
-The `Remove-Item` line deletes any newer Az.Accounts that `Install-Module` pulled in alongside them. Installing the
-full Az list, or running `Update-Module Az.Accounts`, fails preflight with an *Az.Accounts version conflict*. If that
-has happened, run
+**Use that exact install line.** Cloud Shell ships every other Az module the script needs and loads its own
+`Az.Accounts` at startup. It doesn't include Az.PostgreSql and Az.VMware, so the line adds them, and
+`-SkipDependencyCheck` keeps it from installing a second `Az.Accounts` next to the built-in one. Don't use
+`Install-Module ... -Force` here: `-Force` makes it install the newest `Az.Accounts` even though Cloud Shell's
+already satisfies the requirement. Installing the full Az list, or running `Update-Module Az.Accounts`, fails
+preflight with an *Az.Accounts version conflict*. If that has happened, run
 `Get-ChildItem ~/.local/share/powershell/Modules -Directory -Filter 'Az.*' | Remove-Item -Recurse -Force`, restart
 Cloud Shell (toolbar Restart button), then run the block above again. More options: [docs/Azure.md](docs/Azure.md).
 

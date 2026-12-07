@@ -16,14 +16,15 @@ This PowerShell script inventories Azure resources across subscriptions to assis
 
 4. Install `PwshSpectreConsole` (the interactive console UI) and the two Az modules Cloud Shell does not ship:
    ```powershell
-   Install-Module PwshSpectreConsole,Az.PostgreSql,Az.VMware -Scope CurrentUser -Force
-   Remove-Item ~/.local/share/powershell/Modules/Az.Accounts -Recurse -Force -ErrorAction SilentlyContinue
+   Install-PSResource -Name PwshSpectreConsole,Az.PostgreSql,Az.VMware -Scope CurrentUser -TrustRepository -SkipDependencyCheck
    ```
    **Install no other Az modules in Cloud Shell.** Cloud Shell ships every other Az module the script needs
-   and loads its own `Az.Accounts` when the session starts. The `Remove-Item` line deletes any newer Az.Accounts
-   that `Install-Module` pulled in as a dependency. Installing the full Az list (the `Install-Module Az.*` line
-   from Method 2), or running `Update-Module Az.Accounts`, leaves two versions side by side, and the run fails
-   preflight with an `Az.Accounts version conflict`. If that has already happened, remove your copies:
+   and loads its own `Az.Accounts` when the session starts. `-SkipDependencyCheck` keeps this line from installing
+   a second `Az.Accounts` next to the built-in one. Don't use `Install-Module ... -Force` here: `-Force` makes it
+   install the newest `Az.Accounts` even though Cloud Shell's already satisfies the requirement. Installing the
+   full Az list (the `Install-Module Az.*` line from Method 2), or running `Update-Module Az.Accounts`, leaves two
+   versions side by side, and the run fails preflight with an `Az.Accounts version conflict`. If that has already
+   happened, remove your copies:
    ```powershell
    Get-ChildItem ~/.local/share/powershell/Modules -Directory -Filter 'Az.*' | Remove-Item -Recurse -Force
    ```
