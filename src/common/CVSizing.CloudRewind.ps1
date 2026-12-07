@@ -94,7 +94,7 @@ function Get-CVTagValue {
 
 #region ---------------------------------------------------------------- Row builder
 
-# Canonical Cloud Rewind CSV row (one billable resource). $Fields carries the provider-normalized values;
+# Canonical Cloud Rewind CSV row (one classified resource; Billable = Yes/No, default Yes). $Fields carries the provider-normalized values;
 # this enforces a stable column order across all three clouds.
 #
 # Column order is tuned for reading the CSV in a spreadsheet: scope (account -> region -> resource group), then
@@ -121,7 +121,7 @@ function New-CVCloudRewindRow {
         ResourceName     = $Fields.ResourceName
         ResourceType     = $Fields.ResourceType
         ResourceState    = $Fields.ResourceState
-        Billable         = 'Yes'
+        Billable         = $(if ($Fields.ContainsKey('Billable') -and -not $Fields.Billable) { 'No' } else { 'Yes' })
         BillableReason   = $Fields.BillableReason
         VpcOrVNet        = $Fields.VpcOrVNet
         Subnet           = $Fields.Subnet
@@ -152,8 +152,8 @@ function New-CVCloudRewindRow {
 # total resource count, and "Classified" is in the name to stop it being read that way.
 #
 # Billable/Data/Config deliberately keep Cloud Rewind's own vocabulary (support article 89349) so these numbers
-# reconcile against a Commvault quote. Note NonBillableDataResources is structurally always 0 on Azure - no
-# non-billable Azure type classifies as Data - but the column is kept for a consistent cross-cloud schema.
+# reconcile against a Commvault quote. On Azure, NonBillableDataResources counts virtual machines (non-billable,
+# Data class); on AWS/GCP it is currently always 0, but the column is kept for a consistent cross-cloud schema.
 function Get-CVCloudRewindSummary {
     [CmdletBinding()]
     param([object[]]$Classified = @())

@@ -2929,7 +2929,7 @@ if (-not $SkipResilienceReport -and -not $SkipDataProtection) {
 # ============================================================
 # CLOUD REWIND SIZING (GCP)  -  skip with -SkipCloudRewind
 # Self-contained sweep via Cloud Asset Inventory (gcloud asset search-all-resources) per project, classified
-# against the derived billable taxonomy. Emits one row per billable resource + a billable-vs-non-billable summary.
+# against the derived billable taxonomy. Emits one row per classified resource (Billable Yes/No) + a billable-vs-non-billable summary.
 # Honors -Labels (client-side). Independent of the Data Protection inventory. Requires the Cloud Asset API.
 # ============================================================
 if (-not $SkipCloudRewind) {
@@ -2939,6 +2939,7 @@ if (-not $SkipCloudRewind) {
     $crAssetTypes    = (Get-CVGcpCloudRewindAssetTypes) -join ','
     $crFilterTagKeys = Get-CVFilterTagKeys -FilterTags $Labels
     $crRows          = New-Object System.Collections.Generic.List[psobject]
+    $crBillableCount = 0
     $crClassified    = New-Object System.Collections.Generic.List[psobject]
 
     foreach ($proj in @($targetProjects)) {
@@ -2966,35 +2967,38 @@ if (-not $SkipCloudRewind) {
             $class = Get-CVGcpCloudRewindClass -AssetType $at
             $crClassified.Add([pscustomobject]@{ Account = $proj; AccountName = $proj; Billable = [bool]$billable; ResourceClass = $class })
 
-            if ($billable) {
-                $rname = if ($asset.displayName) { $asset.displayName } else { ("$($asset.name)" -split '/')[-1] }
-                $crRows.Add( (New-CVCloudRewindRow -Fields @{
-                    CloudProvider    = 'GCP'
-                    Account          = $proj
-                    AccountName      = $proj
-                    TenantOrOrg      = ''
-                    Region           = $asset.location
-                    ResourceGroup    = ''
-                    ResourceName     = $rname
-                    ResourceId       = $asset.name
-                    ResourceType     = $at
-                    ResourceState    = ''
-                    BillableReason   = (Get-CVGcpCloudRewindReason -AssetType $at)
-                    VpcOrVNet        = ''
-                    Subnet           = ''
-                    AvailabilityZone = $asset.location
-                    HasPublicIp      = ''
-                    DiscoveredAt     = $dateStr
-                } -Tags $labelHash -FilterTagKeys $crFilterTagKeys) )
-            }
+            # Every classified resource gets a row (Billable = Yes/No), not just the billable ones.
+            $crReason = 'Non-billable resource type'
+            if ($billable) { $crReason = (Get-CVGcpCloudRewindReason -AssetType $at); $crBillableCount++ }
+            $rname = if ($asset.displayName) { $asset.displayName } else { ("$($asset.name)" -split '/')[-1] }
+            $crRows.Add( (New-CVCloudRewindRow -Fields @{
+                CloudProvider    = 'GCP'
+                Account          = $proj
+                AccountName      = $proj
+                TenantOrOrg      = ''
+                Region           = $asset.location
+                ResourceGroup    = ''
+                ResourceName     = $rname
+                ResourceId       = $asset.name
+                ResourceType     = $at
+                ResourceState    = ''
+                Billable         = [bool]$billable
+                BillableReason   = $crReason
+                VpcOrVNet        = ''
+                Subnet           = ''
+                AvailabilityZone = $asset.location
+                HasPublicIp      = ''
+                DiscoveredAt     = $dateStr
+            } -Tags $labelHash -FilterTagKeys $crFilterTagKeys) )
         }
     }
 
     $crCsv = Join-Path $outDir ("gcp_cloudrewind_" + $dateStr + ".csv")
     if ($crRows.Count) {
-        $crRows | Export-Csv -Path $crCsv -NoTypeInformation
-        Write-Host "gcp_cloudrewind_$dateStr.csv ($($crRows.Count) billable resources) written to $outDir" -ForegroundColor Cyan
-    } else {
+        $crRows | Sort-Object -Stable -Property @{ Expression = { $_.Billable -eq 'Yes' }; Descending = $true } | Export-Csv -Path $crCsv -NoTypeInformation
+        Write-Host "gcp_cloudrewind_$dateStr.csv ($crBillableCount billable, $($crRows.Count - $crBillableCount) non-billable resources) written to $outDir" -ForegroundColor Cyan
+    }
+    if (-not $crBillableCount) {
         Write-CVLog 'Cloud Rewind: no billable resources found for the current scope.' -Level Warning -Source 'CloudRewind'
     }
 

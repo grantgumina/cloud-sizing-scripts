@@ -3,9 +3,10 @@
 
     SOURCE: the Cloud Rewind Azure supported-resources list (billable / non-billable tables) as of 2026-11-23,
     mapped to ARM resource types below. Three deliberate departures from that list, each confirmed with the owner:
-      - Virtual Machines, Managed Disks and SQL Databases are NOT on either table but stay BILLABLE (they were
-        billable in support article 89349, and VM + data disk are the only Data-class resources). Pending
-        confirmation from the Cloud Rewind team - flagged PendingConfirmation in the type table.
+      - Virtual Machines are NOT on either table; the owner confirmed (2026-12-07) they are NON-BILLABLE. They are
+        still counted, as non-billable Data, so the summary shows them. Managed Disks and SQL Databases are also
+        on neither table and stay BILLABLE (as in support article 89349) - pending confirmation from the Cloud
+        Rewind team, flagged PendingConfirmation in the type table. VM scale sets are billable (on the list).
       - The attach/exclusion rules from article 89349 are kept: attached data disks only, attached public IPs only,
         attached NICs only, Uniform VM scale sets only, never the SQL 'master' DB.
       - Listed child types that would need one extra API call per parent are only enumerated when BILLABLE (File
@@ -73,7 +74,7 @@ function Get-CVAzureCloudRewindTypeTable {
         New-CVAzureCRType 'Microsoft.Compute/diskAccesses'                 'Disk Access'                  $B
         New-CVAzureCRType 'Microsoft.Compute/diskEncryptionSets'           'Disk Encryption Set'          $B
         New-CVAzureCRType 'Microsoft.Compute/virtualMachineScaleSets'      'VM Scale Set'                 $B   # Uniform only (see inclusion)
-        New-CVAzureCRType 'Microsoft.Compute/virtualMachines'              'Virtual Machine'              $B 'Top' -PendingConfirmation  # not on the 2026-11 list
+        New-CVAzureCRType 'Microsoft.Compute/virtualMachines'              'Virtual Machine'              $N   # not on the 2026-11 list; owner confirmed non-billable (2026-12-07)
         New-CVAzureCRType 'Microsoft.Compute/disks'                        'Managed Disk'                 $B 'Top' -PendingConfirmation  # not on the 2026-11 list; attached data disks only
         # Networking - Core
         New-CVAzureCRType 'Microsoft.Network/virtualNetworks'              'Virtual Network'              $B

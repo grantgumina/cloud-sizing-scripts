@@ -44,7 +44,8 @@ function Get-AzVmss { param($ResourceGroupName, $VMScaleSetName, $ErrorAction)
 $tax = Get-CVAzureCloudRewindTaxonomy
 
 Write-Host "`n[1] Billable classification (in/out of taxonomy)"
-Assert-CV 'VM is billable'            (Get-CVCloudRewindBillable -ResourceType 'Microsoft.Compute/virtualMachines' -Taxonomy $tax) $true
+Assert-CV 'VM is NOT billable'        (Get-CVCloudRewindBillable -ResourceType 'Microsoft.Compute/virtualMachines' -Taxonomy $tax) $false
+Assert-CV 'VM scale set is billable'  (Get-CVCloudRewindBillable -ResourceType 'Microsoft.Compute/virtualMachineScaleSets' -Taxonomy $tax) $true
 Assert-CV 'serverfarm non-billable'   (Get-CVCloudRewindBillable -ResourceType 'Microsoft.Web/serverfarms'         -Taxonomy $tax) $false
 Assert-CV 'unlisted type -> null'     ($null -eq (Get-CVCloudRewindBillable -ResourceType 'Microsoft.Foo/bar'      -Taxonomy $tax)) $true
 
@@ -105,7 +106,13 @@ $row = New-CVCloudRewindRow -Fields @{
 } -Tags @{ Environment='Prod' } -FilterTagKeys @('Environment')
 $cols = @($row.PSObject.Properties.Name)
 Assert-CV 'first column CloudProvider' $cols[0] 'CloudProvider'
-Assert-CV 'Billable = Yes'             $row.Billable 'Yes'
+Assert-CV 'Billable = Yes (default)'   $row.Billable 'Yes'
+# Non-billable resources get rows too, marked No.
+$nbRow = New-CVCloudRewindRow -Fields @{ CloudProvider='Azure'; ResourceName='nsg1'; Billable=$false; BillableReason='Non-billable resource type' }
+Assert-CV 'Billable = No for non-billable'  $nbRow.Billable 'No'
+Assert-CV 'Billable column position kept'   (@($nbRow.PSObject.Properties.Name).IndexOf('Billable')) (@($row.PSObject.Properties.Name).IndexOf('Billable'))
+$ybRow = New-CVCloudRewindRow -Fields @{ CloudProvider='Azure'; ResourceName='vm1'; Billable=$true }
+Assert-CV 'Billable = Yes when true'        $ybRow.Billable 'Yes'
 Assert-CV 'ResourceType renamed'       $row.ResourceType 'Microsoft.Compute/virtualMachines'
 Assert-CV 'filter tag column present'  ($cols -contains 'Tag_Environment') $true
 Assert-CV 'filter tag column value'    $row.'Tag_Environment' 'Prod'
@@ -265,10 +272,13 @@ Write-Host "`n[17] Azure type table (Cloud Rewind supported-resources list, 2026
 $tt = @(Get-CVAzureCloudRewindTypeTable)
 Assert-CV 'no type listed twice'           (@($tt.Type | Group-Object | Where-Object Count -gt 1).Count) 0
 Assert-CV 'every type has a label'         (@($tt | Where-Object { -not $_.Label }).Count) 0
-Assert-CV 'billable count'                 $aztx.Billable.Count 44
-Assert-CV 'non-billable count'             $aztx.NonBillable.Count 38
-# The three types kept billable although the 2026-11 list omits them (owner's call, pending CR confirmation).
-Assert-CV 'pending = VM, disk, SQL DB'     (($aztx.Pending | Sort-Object) -join ',') 'Microsoft.Compute/disks,Microsoft.Compute/virtualMachines,Microsoft.Sql/servers/databases'
+Assert-CV 'billable count'                 $aztx.Billable.Count 43
+Assert-CV 'non-billable count'             $aztx.NonBillable.Count 39
+# The types kept billable although the 2026-11 list omits them (owner's call, pending CR confirmation).
+Assert-CV 'pending = disk, SQL DB'         (($aztx.Pending | Sort-Object) -join ',') 'Microsoft.Compute/disks,Microsoft.Sql/servers/databases'
+# VMs are also absent from the list; the owner confirmed non-billable. Still counted (non-billable Data) so the
+# summary shows them, rather than dropped from the taxonomy.
+Assert-CV 'VM counted as non-billable Data' ("$(Get-CVCloudRewindBillable -ResourceType 'Microsoft.Compute/virtualMachines' -Taxonomy $aztx)/$(Get-CVAzureCloudRewindClass 'Microsoft.Compute/virtualMachines')") 'False/Data'
 foreach ($pt in $aztx.Pending) { Assert-CV "$pt still billable" (Get-CVCloudRewindBillable -ResourceType $pt -Taxonomy $aztx) $true }
 # Spot checks across the new categories, both sides.
 foreach ($bt in 'Microsoft.ContainerService/managedClusters','Microsoft.DocumentDB/databaseAccounts','Microsoft.Cache/redisEnterprise',

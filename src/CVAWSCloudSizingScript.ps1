@@ -78,7 +78,7 @@
         – Complete execution log
 
     Cloud Rewind sizing (default; -SkipCloudRewind to skip) additionally writes to Output/aws_.../:
-        - aws_cloudrewind_<account>_YYYY-MM-DD_HHMMSS.csv          (one row per billable resource)
+        - aws_cloudrewind_<account>_YYYY-MM-DD_HHMMSS.csv          (one row per classified resource, Billable Yes/No)
         - aws_cloudrewind_summary_<account>_YYYY-MM-DD_HHMMSS.csv  (billable vs non-billable totals)
     Use -SkipDataProtection for Cloud Rewind only; -Tags Key=Value scopes the Cloud Rewind pass.
 #>
@@ -3313,7 +3313,7 @@ function Get-EFSFileSystemSize {
 # ============================================================
 # CLOUD REWIND SIZING (AWS)  -  skip with -SkipCloudRewind
 # Self-contained per-account sweep via the Resource Groups Tagging API (Get-RGTResource, one call per region).
-# Each resource ARN is classified against the derived billable taxonomy; emits one row per billable resource plus
+# Each resource ARN is classified against the derived billable taxonomy; emits one row per classified resource (Billable Yes/No) plus
 # a billable-vs-non-billable summary. Honors -Tags (client-side). Independent of the Data Protection inventory.
 # ============================================================
 function Invoke-AWSCloudRewindSweep {
@@ -3328,6 +3328,7 @@ function Invoke-AWSCloudRewindSweep {
         $crTax           = Get-CVAwsCloudRewindTaxonomy
         $crFilterTagKeys = Get-CVFilterTagKeys -FilterTags $Tags
         $crRows          = New-Object System.Collections.Generic.List[psobject]
+        $crBillableCount = 0
         $crClassified    = New-Object System.Collections.Generic.List[psobject]
         $accountSuffix   = if ($AccountInfo.AccountAlias -and $AccountInfo.AccountAlias -ne 'Unknown') { $AccountInfo.AccountAlias } else { $AccountInfo.Account }
 
@@ -3350,37 +3351,40 @@ function Invoke-AWSCloudRewindSweep {
                 $class = Get-CVAwsCloudRewindClass -Token $token
                 $crClassified.Add([pscustomobject]@{ Account = $AccountInfo.Account; AccountName = $accountSuffix; Billable = [bool]$billable; ResourceClass = $class })
 
-                if ($billable) {
-                    $name = ("$arn" -split '[:/]')[-1]
-                    $crRows.Add( (New-CVCloudRewindRow -Fields @{
-                        CloudProvider    = 'AWS'
-                        Account          = $AccountInfo.Account
-                        AccountName      = $accountSuffix
-                        TenantOrOrg      = ''
-                        Region           = $region
-                        ResourceGroup    = ''
-                        ResourceName     = $name
-                        ResourceId       = $arn
-                        ResourceType     = $token
-                        ResourceState    = ''
-                        BillableReason   = (Get-CVAwsCloudRewindReason -Token $token)
-                        VpcOrVNet        = ''
-                        Subnet           = ''
-                        AvailabilityZone = $region
-                        HasPublicIp      = ''
-                        DiscoveredAt     = $date_string
-                    } -Tags $tagHash -FilterTagKeys $crFilterTagKeys) )
-                }
+                # Every classified resource gets a row (Billable = Yes/No), not just the billable ones.
+                $crReason = 'Non-billable resource type'
+                if ($billable) { $crReason = (Get-CVAwsCloudRewindReason -Token $token); $crBillableCount++ }
+                $name = ("$arn" -split '[:/]')[-1]
+                $crRows.Add( (New-CVCloudRewindRow -Fields @{
+                    CloudProvider    = 'AWS'
+                    Account          = $AccountInfo.Account
+                    AccountName      = $accountSuffix
+                    TenantOrOrg      = ''
+                    Region           = $region
+                    ResourceGroup    = ''
+                    ResourceName     = $name
+                    ResourceId       = $arn
+                    ResourceType     = $token
+                    ResourceState    = ''
+                    Billable         = [bool]$billable
+                    BillableReason   = $crReason
+                    VpcOrVNet        = ''
+                    Subnet           = ''
+                    AvailabilityZone = $region
+                    HasPublicIp      = ''
+                    DiscoveredAt     = $date_string
+                } -Tags $tagHash -FilterTagKeys $crFilterTagKeys) )
             }
         }
 
         $crFile = "aws_cloudrewind_${accountSuffix}_$date_string.csv"
         $crPath = Join-Path $script:Config.OutputPath $crFile
         if ($crRows.Count) {
-            $crRows | Export-Csv -Path $crPath -NoTypeInformation
+            $crRows | Sort-Object -Stable -Property @{ Expression = { $_.Billable -eq 'Yes' }; Descending = $true } | Export-Csv -Path $crPath -NoTypeInformation
             $script:AllOutputFiles.Add($crPath) | Out-Null
-            Write-ScriptOutput "$crFile ($($crRows.Count) billable resources) written to $($script:Config.OutputPath)" -Level Info
-        } else {
+            Write-ScriptOutput "$crFile ($crBillableCount billable, $($crRows.Count - $crBillableCount) non-billable resources) written to $($script:Config.OutputPath)" -Level Info
+        }
+        if (-not $crBillableCount) {
             Write-CVLog "Cloud Rewind: no billable resources found for account $($AccountInfo.Account)." -Level Warning -Source 'CloudRewind'
         }
 

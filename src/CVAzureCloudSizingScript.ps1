@@ -235,7 +235,7 @@
        .\CVAzureCloudSizingScript.ps1 -ResourceGroups rg1 -Tags Environment=Production   # scope both passes
 
     Cloud Rewind sizing runs by default alongside Data Protection and writes azure_cloudrewind_<ts>.csv
-    (one row per billable resource) + azure_cloudrewind_summary_<ts>.csv. Use -SkipCloudRewind to skip it.
+    (one row per classified resource, Billable Yes/No) + azure_cloudrewind_summary_<ts>.csv. Use -SkipCloudRewind to skip it.
     Cloud Rewind discovery uses Azure Resource Graph by default (fast, one query); -CloudRewindDiscovery Arm
     forces the Get-AzResource path (exact parity with the standalone sizer). Graph auto-falls-back to Arm if
     Az.ResourceGraph is unavailable.
@@ -2708,6 +2708,7 @@ if (-not $SkipCloudRewind) {
     $crTax           = Get-CVAzureCloudRewindTaxonomy
     $crFilterTagKeys = Get-CVFilterTagKeys -FilterTags $Tags
     $crRows          = New-Object System.Collections.Generic.List[psobject]
+    $crBillableCount = 0
     $crClassified    = New-Object System.Collections.Generic.List[psobject]
     # Discovery returns resources already attach/exclusion-filtered (KQL for Graph, Test-CVAzureCloudRewindInclude
     # for Arm), so the classify loop below must NOT re-apply the inclusion test.
@@ -2724,33 +2725,36 @@ if (-not $SkipCloudRewind) {
         $class = Get-CVAzureCloudRewindClass -ResourceType $it.Type
         $crClassified.Add([pscustomobject]@{ Account = $it.SubscriptionId; AccountName = $it.SubscriptionName; Billable = [bool]$billable; ResourceClass = $class })
 
-        if ($billable) {
-            $crRows.Add( (New-CVCloudRewindRow -Fields @{
-                CloudProvider    = 'Azure'
-                Account          = $it.SubscriptionId
-                AccountName      = $it.SubscriptionName
-                TenantOrOrg      = $it.TenantId
-                Region           = $it.Location
-                ResourceGroup    = $it.ResourceGroup
-                ResourceName     = $it.Name
-                ResourceId       = $it.Id
-                ResourceType     = $it.Type
-                ResourceState    = ''
-                BillableReason   = (Get-CVAzureCloudRewindReason -ResourceType $it.Type)
-                VpcOrVNet        = ''      # topology enrichment: fast-follow
-                Subnet           = ''
-                AvailabilityZone = ''
-                HasPublicIp      = ''
-                DiscoveredAt     = $dateStr
-            } -Tags $it.Tags -FilterTagKeys $crFilterTagKeys) )
-        }
+        # Every classified resource gets a row (Billable = Yes/No), not just the billable ones.
+        $crReason = 'Non-billable resource type'
+        if ($billable) { $crReason = (Get-CVAzureCloudRewindReason -ResourceType $it.Type); $crBillableCount++ }
+        $crRows.Add( (New-CVCloudRewindRow -Fields @{
+            CloudProvider    = 'Azure'
+            Account          = $it.SubscriptionId
+            AccountName      = $it.SubscriptionName
+            TenantOrOrg      = $it.TenantId
+            Region           = $it.Location
+            ResourceGroup    = $it.ResourceGroup
+            ResourceName     = $it.Name
+            ResourceId       = $it.Id
+            ResourceType     = $it.Type
+            ResourceState    = ''
+            Billable         = [bool]$billable
+            BillableReason   = $crReason
+            VpcOrVNet        = ''      # topology enrichment: fast-follow
+            Subnet           = ''
+            AvailabilityZone = ''
+            HasPublicIp      = ''
+            DiscoveredAt     = $dateStr
+        } -Tags $it.Tags -FilterTagKeys $crFilterTagKeys) )
     }
 
     $crCsv = Join-Path $outdir ("azure_cloudrewind_$dateStr.csv")
     if ($crRows.Count) {
-        $crRows | Export-CVCsv -Path $crCsv
-        Write-Host "azure_cloudrewind_$dateStr.csv ($($crRows.Count) billable resources) written to $outdir" -ForegroundColor Cyan
-    } else {
+        $crRows | Sort-Object -Stable -Property @{ Expression = { $_.Billable -eq 'Yes' }; Descending = $true } | Export-CVCsv -Path $crCsv
+        Write-Host "azure_cloudrewind_$dateStr.csv ($crBillableCount billable, $($crRows.Count - $crBillableCount) non-billable resources) written to $outdir" -ForegroundColor Cyan
+    }
+    if (-not $crBillableCount) {
         Write-CVLog 'Cloud Rewind: no billable resources found for the current scope.' -Level Warning -Source 'CloudRewind'
     }
 
