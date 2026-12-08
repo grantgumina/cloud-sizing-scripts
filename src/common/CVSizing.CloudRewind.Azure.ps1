@@ -4,11 +4,14 @@
     SOURCE: the Cloud Rewind Azure supported-resources list (billable / non-billable tables) as of 2026-11-23,
     mapped to ARM resource types below. Three deliberate departures from that list, each confirmed with the owner:
       - Virtual Machines are NOT on either table; the owner confirmed (2026-12-07) they are NON-BILLABLE. They are
-        still counted, as non-billable Data, so the summary shows them. Managed Disks and SQL Databases are also
-        on neither table and stay BILLABLE (as in support article 89349) - pending confirmation from the Cloud
-        Rewind team, flagged PendingConfirmation in the type table. VM scale sets are billable (on the list).
-      - The attach/exclusion rules from article 89349 are kept: attached data disks only, attached public IPs only,
-        attached NICs only, Uniform VM scale sets only, never the SQL 'master' DB.
+        still counted, as non-billable Data, so the summary shows them. VM scale sets are billable (on the list).
+      - Managed Disks are on neither table; the owner confirmed (2026-12-07) that a disk ATTACHED to a VM (OS or data)
+        is NON-BILLABLE and a standalone (unattached) disk is BILLABLE. Billability is therefore per disk, not per
+        type - see Get-CVAzureCloudRewindItemBillable. Every disk is listed, either way.
+      - SQL Databases are on neither table and stay BILLABLE (as in support article 89349) - pending confirmation
+        from the Cloud Rewind team, flagged PendingConfirmation in the type table.
+      - The remaining exclusion rules from article 89349 are kept: attached public IPs only, attached NICs only,
+        Uniform VM scale sets only, never the SQL 'master' DB.
       - Listed child types that would need one extra API call per parent are only enumerated when BILLABLE (File
         Share, Cosmos DB Table) - plus the Cosmos keyspaces/databases that come back from the same calls. The other
         call-per-parent non-billable children (Key Vault certificates/keys/secrets, Service Bus queues/topics/
@@ -75,7 +78,7 @@ function Get-CVAzureCloudRewindTypeTable {
         New-CVAzureCRType 'Microsoft.Compute/diskEncryptionSets'           'Disk Encryption Set'          $B
         New-CVAzureCRType 'Microsoft.Compute/virtualMachineScaleSets'      'VM Scale Set'                 $B   # Uniform only (see inclusion)
         New-CVAzureCRType 'Microsoft.Compute/virtualMachines'              'Virtual Machine'              $N   # not on the 2026-11 list; owner confirmed non-billable (2026-12-07)
-        New-CVAzureCRType 'Microsoft.Compute/disks'                        'Managed Disk'                 $B 'Top' -PendingConfirmation  # not on the 2026-11 list; attached data disks only
+        New-CVAzureCRType 'Microsoft.Compute/disks'                        'Managed Disk'                 $B 'Top'  # not on the 2026-11 list; billable only when unattached (Get-CVAzureCloudRewindItemBillable)
         # Networking - Core
         New-CVAzureCRType 'Microsoft.Network/virtualNetworks'              'Virtual Network'              $B
         New-CVAzureCRType 'Microsoft.Network/publicIPAddresses'            'Public IP Address'            $B   # attached only
@@ -165,7 +168,19 @@ function Get-CVAzureCloudRewindTaxonomy {
     }
 }
 
-# Data vs Config: Data = VM or managed data disk; everything else Config.
+# Per-resource billability. The type decides, except for managed disks: owner-confirmed (2026-12-07), a disk
+# attached to a VM (OS or data; ManagedBy set) is non-billable and a standalone disk is billable. Pure.
+# Returns $null for a type outside the taxonomy, like Get-CVCloudRewindBillable.
+function Get-CVAzureCloudRewindItemBillable {
+    param([Parameter(Mandatory)]$Item, [Parameter(Mandatory)][hashtable]$Taxonomy)
+    $billable = Get-CVCloudRewindBillable -ResourceType $Item.Type -Taxonomy $Taxonomy
+    if ($null -ne $billable -and $Item.Type -eq 'Microsoft.Compute/disks') {
+        return [string]::IsNullOrEmpty([string]$Item.ManagedBy)
+    }
+    return $billable
+}
+
+# Data vs Config: Data = VM or managed disk; everything else Config.
 function Get-CVAzureCloudRewindClass {
     param([string]$ResourceType)
     if ($ResourceType -eq 'Microsoft.Compute/virtualMachines' -or $ResourceType -eq 'Microsoft.Compute/disks') { return 'Data' }
@@ -181,9 +196,13 @@ function Get-CVAzureCloudRewindCategory {
 
 # Reason a resource is / isn't counted (for the BillableReason column; also drives the console log). Pure.
 function Get-CVAzureCloudRewindReason {
-    param([string]$ResourceType)
+    param([string]$ResourceType, [bool]$Billable = $true)
+    if (-not $Billable) {
+        if ($ResourceType -eq 'Microsoft.Compute/disks') { return 'Disk attached to a VM' }
+        return 'Non-billable resource type'
+    }
     switch ($ResourceType) {
-        'Microsoft.Compute/disks'             { 'Attached data disk';   break }
+        'Microsoft.Compute/disks'             { 'Unattached disk';      break }
         'Microsoft.Network/publicIPAddresses' { 'Attached public IP';   break }
         'Microsoft.Compute/virtualMachineScaleSets' { 'Uniform scale set'; break }
         'Microsoft.Cdn/profiles'              { 'Front Door profile';   break }
@@ -191,8 +210,9 @@ function Get-CVAzureCloudRewindReason {
     }
 }
 
-# Inclusion test - returns $true to COUNT the resource, $false to EXCLUDE it (unattached / orphaned / OS disk /
-# system master DB / Flexible VMSS / CDN-only profile). Ported from the reference sizer's Test-IsAttachedResource +
+# Inclusion test - returns $true to COUNT the resource, $false to EXCLUDE it (unattached public IP / NIC /
+# system master DB / Flexible VMSS / CDN-only profile). Disks are never excluded: every disk is listed, and
+# Get-CVAzureCloudRewindItemBillable splits attached (non-billable) from standalone (billable). Ported from the reference sizer's Test-IsAttachedResource +
 # inline guards. Issues targeted read-only Az calls; the caller must have the current subscription context set.
 function Test-CVAzureCloudRewindInclude {
     [CmdletBinding()]
@@ -216,13 +236,6 @@ function Test-CVAzureCloudRewindInclude {
             $vmss = Get-AzVmss -ResourceGroupName $rg -VMScaleSetName $name -ErrorAction SilentlyContinue
             if ($vmss -and $vmss.OrchestrationMode -ne 'Uniform') { return $false }
             return $true
-        }
-        'Microsoft.Compute/disks' {
-            # Data disks only, and attached only (exclude OS disks and unattached/orphaned disks).
-            $disk = Get-AzDisk -ResourceGroupName $rg -DiskName $name -ErrorAction SilentlyContinue
-            if ($null -eq $disk) { return $false }
-            if ($disk.OsType)    { return $false }
-            return ($null -ne $disk.ManagedBy)
         }
         'Microsoft.Network/publicIPAddresses' {
             $pip = Get-AzPublicIpAddress -ResourceGroupName $rg -Name $name -ErrorAction SilentlyContinue
@@ -278,7 +291,6 @@ function Get-CVAzureCloudRewindGraphQuery {
     param([hashtable]$Taxonomy = (Get-CVAzureCloudRewindTaxonomy))
 
     $conditional = [ordered]@{
-        'Microsoft.Compute/disks'                   = "isnotempty(managedBy) and isempty(tostring(properties.osType))"
         'Microsoft.Network/publicIPAddresses'       = "isnotempty(tostring(properties.ipConfiguration.id))"
         'Microsoft.Compute/virtualMachineScaleSets' = "tostring(properties.orchestrationMode) =~ 'Uniform'"
         'Microsoft.Sql/servers/databases'           = "name !~ 'master'"
@@ -302,7 +314,7 @@ function Get-CVAzureCloudRewindGraphQuery {
     return @"
 resources
 | where $where
-| project id, name, type, resourceGroup, location, subscriptionId, tenantId, tags
+| project id, name, type, resourceGroup, location, subscriptionId, tenantId, tags, managedBy
 "@
 }
 
@@ -377,6 +389,7 @@ function ConvertFrom-CVAzureGraphRow {
         TenantId         = $(if ($TenantById.ContainsKey($subId)) { $TenantById[$subId] } else { [string]$Row.tenantId })
         Id               = [string]$Row.id
         Tags             = (ConvertTo-CVAzureGraphTagHashtable $Row.tags)
+        ManagedBy        = [string]$Row.managedBy   # disks: the VM it is attached to (empty = standalone)
     }
 }
 
@@ -527,6 +540,7 @@ function Get-CVAzureCloudRewindArmDiscovery {
             $subItems.Add([pscustomobject]@{
                 Type = $r.ResourceType; Name = $r.Name; ResourceGroup = $r.ResourceGroupName; Location = $r.Location
                 SubscriptionId = $sub.Id; SubscriptionName = $sub.Name; TenantId = $sub.TenantId; Id = $r.ResourceId; Tags = $r.Tags
+                ManagedBy = [string]$r.ManagedBy
             })
         }
         foreach ($i in $subItems) { $out.Add($i) }

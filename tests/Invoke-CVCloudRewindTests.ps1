@@ -19,12 +19,7 @@ function Assert-CV { param([string]$Name, $Actual, $Expected)
 function NewRes { param($Type, $Name, $Rg = 'rg1') [pscustomobject]@{ ResourceType = $Type; Name = $Name; ResourceGroupName = $Rg } }
 
 # --- Az stubs (shadow the real cmdlets; key off the resource name) ---
-function Get-AzDisk { param($ResourceGroupName, $DiskName, $ErrorAction)
-    switch -Wildcard ($DiskName) {
-        '*osdisk*'         { return [pscustomobject]@{ OsType = 'Linux'; ManagedBy = '/vm1' } }
-        '*unattacheddisk*' { return [pscustomobject]@{ OsType = $null;   ManagedBy = $null } }
-        '*missingdisk*'    { return $null }
-        default            { return [pscustomobject]@{ OsType = $null;   ManagedBy = '/vm1' } } } }
+function Get-AzDisk { throw 'disk inclusion must not call Get-AzDisk (every disk is listed; billability comes from ManagedBy)' }
 function Get-AzPublicIpAddress { param($ResourceGroupName, $Name, $ErrorAction)
     switch -Wildcard ($Name) {
         '*unattached*' { return [pscustomobject]@{ IpConfiguration = $null } }
@@ -58,7 +53,9 @@ Assert-CV 'LB    -> Config' (Get-CVAzureCloudRewindClass 'Microsoft.Network/load
 Write-Host "`n[3] Category + reason labels"
 Assert-CV 'VM category'       (Get-CVAzureCloudRewindCategory 'Microsoft.Compute/virtualMachines') 'Virtual Machine'
 Assert-CV 'unknown -> leaf'   (Get-CVAzureCloudRewindCategory 'Microsoft.Foo/bar')                 'bar'
-Assert-CV 'disk reason'       (Get-CVAzureCloudRewindReason   'Microsoft.Compute/disks')           'Attached data disk'
+Assert-CV 'disk reason'       (Get-CVAzureCloudRewindReason   'Microsoft.Compute/disks')           'Unattached disk'
+Assert-CV 'attached disk reason' (Get-CVAzureCloudRewindReason 'Microsoft.Compute/disks' -Billable $false) 'Disk attached to a VM'
+Assert-CV 'non-billable reason'  (Get-CVAzureCloudRewindReason 'Microsoft.Compute/virtualMachines' -Billable $false) 'Non-billable resource type'
 Assert-CV 'pip reason'        (Get-CVAzureCloudRewindReason   'Microsoft.Network/publicIPAddresses') 'Attached public IP'
 
 Write-Host "`n[4] Inclusion - pure branches (master DB, default)"
@@ -67,10 +64,9 @@ Assert-CV 'SQL app db included'  (Test-CVAzureCloudRewindInclude -Resource (NewR
 Assert-CV 'storage default true' (Test-CVAzureCloudRewindInclude -Resource (NewRes 'Microsoft.Storage/storageAccounts' 'sa1'))      $true
 
 Write-Host "`n[5] Inclusion - attach/exclusion via Az stubs"
-Assert-CV 'attached data disk'   (Test-CVAzureCloudRewindInclude -Resource (NewRes 'Microsoft.Compute/disks' 'datadisk1'))       $true
-Assert-CV 'OS disk excluded'     (Test-CVAzureCloudRewindInclude -Resource (NewRes 'Microsoft.Compute/disks' 'osdisk1'))         $false
-Assert-CV 'unattached disk excl' (Test-CVAzureCloudRewindInclude -Resource (NewRes 'Microsoft.Compute/disks' 'unattacheddisk1')) $false
-Assert-CV 'missing disk excl'    (Test-CVAzureCloudRewindInclude -Resource (NewRes 'Microsoft.Compute/disks' 'missingdisk1'))    $false
+# Disks are never excluded (attached ones are listed as non-billable) - and the check makes no Get-AzDisk call.
+foreach ($dn in 'datadisk1','osdisk1','unattacheddisk1') {
+    Assert-CV "disk listed: $dn" (Test-CVAzureCloudRewindInclude -Resource (NewRes 'Microsoft.Compute/disks' $dn)) $true }
 Assert-CV 'attached PIP'         (Test-CVAzureCloudRewindInclude -Resource (NewRes 'Microsoft.Network/publicIPAddresses' 'pip1'))          $true
 Assert-CV 'unattached PIP excl'  (Test-CVAzureCloudRewindInclude -Resource (NewRes 'Microsoft.Network/publicIPAddresses' 'unattachedpip')) $false
 Assert-CV 'attached NIC'         (Test-CVAzureCloudRewindInclude -Resource (NewRes 'Microsoft.Network/networkInterfaces' 'nic1'))          $true
@@ -190,7 +186,10 @@ foreach ($t in @(@($aztx.Billable) + @($aztx.NonBillable) | Where-Object { $aztx
     Assert-CV "child $t not in main kql" ($kql.Contains("'$t'")) $false
 }
 # Each attach/exclusion predicate is present.
-Assert-CV 'disk predicate'  ($kql.Contains("isnotempty(managedBy) and isempty(tostring(properties.osType))")) $true
+# Disks are unconditional now: every disk is listed, and managedBy is projected so each one can be classified.
+Assert-CV 'no disk predicate'  ($kql.Contains("type =~ 'Microsoft.Compute/disks'")) $false
+Assert-CV 'disks in the in~ list' (CountOf $kql "'Microsoft.Compute/disks'") 1
+Assert-CV 'projects managedBy' ($kql.Contains(', managedBy')) $true
 Assert-CV 'pip predicate'   ($kql.Contains("isnotempty(tostring(properties.ipConfiguration.id))")) $true
 Assert-CV 'vmss predicate'  ($kql.Contains("tostring(properties.orchestrationMode) =~ 'Uniform'")) $true
 Assert-CV 'sqldb predicate' ($kql.Contains("name !~ 'master'")) $true
@@ -201,7 +200,7 @@ Assert-CV 'targets resources' ($kql.TrimStart().StartsWith('resources')) $true
 Assert-CV 'projects id'       ($kql.Contains('| project id')) $true
 # GUARD (the important regression test): each conditional type appears EXACTLY ONCE - inside its guarded clause,
 # never also in the unconditional in~ list (a leak there would count unattached disks/IPs/NICs and the master DB).
-foreach ($ct in @('Microsoft.Compute/disks','Microsoft.Network/publicIPAddresses','Microsoft.Compute/virtualMachineScaleSets','Microsoft.Sql/servers/databases','Microsoft.Network/networkInterfaces','Microsoft.Cdn/profiles')) {
+foreach ($ct in @('Microsoft.Network/publicIPAddresses','Microsoft.Compute/virtualMachineScaleSets','Microsoft.Sql/servers/databases','Microsoft.Network/networkInterfaces','Microsoft.Cdn/profiles')) {
     Assert-CV "$ct appears once (guarded)" (CountOf $kql "'$ct'") 1
     Assert-CV "$ct is guarded"             ($kql.Contains("type =~ '$ct' and")) $true
 }
@@ -218,6 +217,9 @@ Assert-CV 'tag value'             (Get-CVTagValue -Tags $n.Tags -Key 'Env') 'Pro
 Assert-CV 'canonical type miss'   (Get-CVAzureCloudRewindCanonicalType 'foo/bar') 'foo/bar'
 Assert-CV 'null tags -> empty'    ((ConvertTo-CVAzureGraphTagHashtable $null).Count) 0
 Assert-CV 'idict tags preserved'  ((ConvertTo-CVAzureGraphTagHashtable @{ A='1' })['A']) '1'
+Assert-CV 'no managedBy -> empty' $n.ManagedBy ''
+$diskRow = [pscustomobject]@{ id='/d'; name='d1'; type='microsoft.compute/disks'; resourceGroup='rg1'; location='eastus'; subscriptionId='sub1'; tenantId='t'; tags=$null; managedBy='/subscriptions/sub1/resourceGroups/rg1/providers/Microsoft.Compute/virtualMachines/vm1' }
+Assert-CV 'managedBy carried'     ((ConvertFrom-CVAzureGraphRow -Row $diskRow).ManagedBy) $diskRow.managedBy
 
 Write-Host "`n[15] Discovery dispatcher (ARM path) returns a FLAT normalized array (not nested)"
 function Write-CVLog { param($Message, $Level, $Source) }            # no-op stub (console layer not loaded in tests)
@@ -227,12 +229,14 @@ function Get-AzResource {
         [pscustomobject]@{ ResourceType='Microsoft.Compute/virtualMachines'; Name='vm1'; ResourceGroupName='rg1'; Location='eastus'; ResourceId='/id1'; Tags=@{ Env='Prod' } }
         [pscustomobject]@{ ResourceType='Microsoft.Storage/storageAccounts'; Name='sa1'; ResourceGroupName='rg2'; Location='westus'; ResourceId='/id2'; Tags=@{} }
         [pscustomobject]@{ ResourceType='Microsoft.Foo/bar';                  Name='x';   ResourceGroupName='rg3'; Location='eastus'; ResourceId='/id3'; Tags=@{} }  # not in taxonomy -> dropped
+        [pscustomobject]@{ ResourceType='Microsoft.Compute/disks';            Name='osdisk1'; ResourceGroupName='rg1'; Location='eastus'; ResourceId='/id4'; Tags=@{}; ManagedBy='/vm1' }
     )
 }
 function Get-AzResourceGroup { @([pscustomobject]@{ ResourceGroupName='rg1'; Location='eastus'; ResourceId='/subscriptions/sub1/resourceGroups/rg1'; Tags=@{} }) }
 $dispSubs = @([pscustomobject]@{ Id='sub1'; Name='Sub One'; TenantId='ten1' })
 $disc = @(Invoke-CVAzureCloudRewindDiscovery -Backend Arm -Subs $dispSubs)
-Assert-CV 'dispatcher returns 3 (foo dropped, + 1 resource group)' $disc.Count 3
+Assert-CV 'dispatcher returns 4 (foo dropped, + 1 resource group)' $disc.Count 4
+Assert-CV 'ARM path carries disk ManagedBy' (@($disc | Where-Object Type -eq 'Microsoft.Compute/disks')[0].ManagedBy) '/vm1'
 Assert-CV 'ARM path counts resource groups' (@($disc | Where-Object Type -eq 'Microsoft.Resources/subscriptions/resourceGroups').Count) 1
 Assert-CV 'element is NOT a nested array'      ($disc[0] -is [System.Array]) $false
 Assert-CV 'ResourceGroup is a plain string'    ($disc[0].ResourceGroup -is [string]) $true
@@ -274,8 +278,17 @@ Assert-CV 'no type listed twice'           (@($tt.Type | Group-Object | Where-Ob
 Assert-CV 'every type has a label'         (@($tt | Where-Object { -not $_.Label }).Count) 0
 Assert-CV 'billable count'                 $aztx.Billable.Count 43
 Assert-CV 'non-billable count'             $aztx.NonBillable.Count 39
-# The types kept billable although the 2026-11 list omits them (owner's call, pending CR confirmation).
-Assert-CV 'pending = disk, SQL DB'         (($aztx.Pending | Sort-Object) -join ',') 'Microsoft.Compute/disks,Microsoft.Sql/servers/databases'
+# The type kept billable although the 2026-11 list omits it (owner's call, pending CR confirmation).
+Assert-CV 'pending = SQL DB'               (($aztx.Pending | Sort-Object) -join ',') 'Microsoft.Sql/servers/databases'
+# Disks: owner-confirmed (2026-12-07) - attached to a VM (OS or data) = non-billable, standalone = billable.
+$dk = 'Microsoft.Compute/disks'
+Assert-CV 'attached data disk non-billable' (Get-CVAzureCloudRewindItemBillable -Item ([pscustomobject]@{ Type=$dk; ManagedBy='/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1' }) -Taxonomy $aztx) $false
+Assert-CV 'standalone disk billable'        (Get-CVAzureCloudRewindItemBillable -Item ([pscustomobject]@{ Type=$dk; ManagedBy='' }) -Taxonomy $aztx) $true
+Assert-CV 'disk w/o ManagedBy prop billable' (Get-CVAzureCloudRewindItemBillable -Item ([pscustomobject]@{ Type=$dk }) -Taxonomy $aztx) $true
+Assert-CV 'disk is Data'                    (Get-CVAzureCloudRewindClass $dk) 'Data'
+Assert-CV 'item billable: other types by type' (Get-CVAzureCloudRewindItemBillable -Item ([pscustomobject]@{ Type='Microsoft.KeyVault/vaults'; ManagedBy='/x' }) -Taxonomy $aztx) $true
+Assert-CV 'item billable: VM non-billable'  (Get-CVAzureCloudRewindItemBillable -Item ([pscustomobject]@{ Type='Microsoft.Compute/virtualMachines' }) -Taxonomy $aztx) $false
+Assert-CV 'item billable: unknown -> null'  ($null -eq (Get-CVAzureCloudRewindItemBillable -Item ([pscustomobject]@{ Type='Microsoft.Foo/bar' }) -Taxonomy $aztx)) $true
 # VMs are also absent from the list; the owner confirmed non-billable. Still counted (non-billable Data) so the
 # summary shows them, rather than dropped from the taxonomy.
 Assert-CV 'VM counted as non-billable Data' ("$(Get-CVCloudRewindBillable -ResourceType 'Microsoft.Compute/virtualMachines' -Taxonomy $aztx)/$(Get-CVAzureCloudRewindClass 'Microsoft.Compute/virtualMachines')") 'False/Data'

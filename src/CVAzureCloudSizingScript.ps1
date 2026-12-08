@@ -2719,15 +2719,15 @@ if (-not $SkipCloudRewind) {
 
     foreach ($it in $crItems) {
         if (-not (Test-CVResourceMatch -ResourceGroup $it.ResourceGroup -Tags $it.Tags -FilterResourceGroups $ResourceGroups -FilterTags $Tags)) { continue }
-        $billable = Get-CVCloudRewindBillable -ResourceType $it.Type -Taxonomy $crTax
+        $billable = Get-CVAzureCloudRewindItemBillable -Item $it -Taxonomy $crTax   # per disk: attached = non-billable
         if ($null -eq $billable) { continue }   # defensive: discovery already returns in-taxonomy resources only
 
         $class = Get-CVAzureCloudRewindClass -ResourceType $it.Type
         $crClassified.Add([pscustomobject]@{ Account = $it.SubscriptionId; AccountName = $it.SubscriptionName; Billable = [bool]$billable; ResourceClass = $class })
 
         # Every classified resource gets a row (Billable = Yes/No), not just the billable ones.
-        $crReason = 'Non-billable resource type'
-        if ($billable) { $crReason = (Get-CVAzureCloudRewindReason -ResourceType $it.Type); $crBillableCount++ }
+        $crReason = Get-CVAzureCloudRewindReason -ResourceType $it.Type -Billable ([bool]$billable)
+        if ($billable) { $crBillableCount++ }
         $crRows.Add( (New-CVCloudRewindRow -Fields @{
             CloudProvider    = 'Azure'
             Account          = $it.SubscriptionId
